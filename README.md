@@ -244,6 +244,10 @@ pmdshodh corrects these PMDtools behaviours by default. `--pmdtools-compat` repr
 
 **In CpG modes, expect pmdshodh's default results to differ from PMDtools on some reads.**
 
+**What this does to filtering** ([details](https://github.com/dpatel511/pmdshodh/blob/main/docs/default-vs-compat.md)):
+- **Double-stranded libraries:** default and `--pmdtools-compat` kept nearly the same reads in 78 audit runs, so thresholds carry over. One UDG-half library kept up to 4.4% fewer reads at threshold 3 in default mode.
+- **Single-stranded libraries:** scored as untreated, default mode kept 11–28% fewer reads than compat at threshold 3 and 47–88% fewer at threshold 5; with UDG-half or full scoring, over 90% fewer at threshold 5. It separated ancient from modern reads as well as compat did (within about 1 percentage point, at equal removal of modern reads), so this is a change of scale. On two mtDNA libraries, a PMDtools ss threshold of 3 matched about 1.6 in default mode, and 5 matched about 2.8. To use thresholds tuned on PMDtools ss scores, add `--pmdtools-compat`.
+
 ### Differences that prevent crashes or data loss
 
 | Situation | PMDtools 0.60 | pmdshodh default |
