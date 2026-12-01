@@ -21,7 +21,10 @@ A differing read with no trigger is UNEXPLAINED, and so is a read scored only by
 placed unmapped, or only by default without one of the other three. Reads whose only triggers are
 lowercase MD and the reverse shift are also checked by removing them (uppercasing the MD, and
 writing N for the dropped characters) and scoring them again in compat: the score must then equal
-default's."""
+default's.
+
+FLIPS lines (milestone 8) give, for thresholds 1, 3 and 5, each mode's kept reads (score >= t) and
+the reads whose filter decision differs between the modes, by which mode keeps them and by cause."""
 import collections, os, re, subprocess, sys
 
 BIN, W = sys.argv[1], sys.argv[2]
@@ -71,6 +74,7 @@ LIBS = [  # name, path, library
 if len(sys.argv) > 3:  # optional: a comma-separated list of names to run
     LIBS = [x for x in LIBS if x[0] in sys.argv[3].split(",")]
 TREATMENTS = (("none", []), ("half", ["--UDGhalf"]), ("full", ["--CpG"]))
+THRESHOLDS = (1, 3, 5)
 OPS = re.compile(r"(\d+)([MIDNSHP=X])")
 MD_TOK = re.compile(r"(\d+)|(\^[A-Za-z]+)|([A-Za-z])")
 
@@ -165,6 +169,10 @@ for name, path, lib in LIBS:
         d_rows, c_rows = rows(f"{p}.default.tsv"), rows(f"{p}.compat.tsv")
         d_next, c_next = next(d_rows, None), next(c_rows, None)
         causes, sets = collections.Counter(), collections.Counter()
+        # Filter decisions (keep if score >= t) that differ between the modes, by cause and by
+        # which mode keeps the read; kept[t] counts each mode's kept reads.
+        flips = {t: collections.Counter() for t in THRESHOLDS}
+        kept = {t: collections.Counter() for t in THRESHOLDS}
         unexplained, retest = [], []
         n = both = differ = 0
         sam = subprocess.Popen(["samtools", "view", path], stdout=subprocess.PIPE, text=True)
@@ -179,11 +187,18 @@ for name, path, lib in LIBS:
                 c, c_next = c_next, next(c_rows, None)
             if d is None and c is None:
                 continue
+            for th in THRESHOLDS:
+                kd, kc = d is not None and d[2] >= th, c is not None and c[2] >= th
+                kept[th]["default"] += kd
+                kept[th]["compat"] += kc
             md = next((x[5:] for x in f[11:] if x.startswith("MD:Z:")), "")
             if d is None or c is None:
                 t = set_triggers(f, md, d is None)
                 k = ("only compat: " if d is None else "only default: ") + (" + ".join(t) or "UNEXPLAINED")
                 sets[k] += 1
+                for th in THRESHOLDS:
+                    if (d or c)[2] >= th:
+                        flips[th][("kept only by " + ("compat" if d is None else "default"), k)] += 1
                 if not t and len(unexplained) < 5:
                     unexplained.append((k, f[0], f[1], f[5], md))
                 continue
@@ -196,6 +211,9 @@ for name, path, lib in LIBS:
                 t.remove("ss sites")
             k = " + ".join(t) or "UNEXPLAINED"
             causes[k] += 1
+            for th in THRESHOLDS:
+                if (d[2] >= th) != (c[2] >= th):
+                    flips[th][("kept only by " + ("default" if d[2] >= th else "compat"), k)] += 1
             if not t and len(unexplained) < 5:
                 unexplained.append((k, f[0], f[1], f[5], md, d[2], c[2]))
             if t and set(t) <= {"lowercase MD", "reverse shift"}:
@@ -211,6 +229,9 @@ for name, path, lib in LIBS:
               + "".join(f"; {k} {v:,}" for k, v in sets.most_common()))
         for u in unexplained:
             out("INFO", f"{name} {tname}: unexplained {u}")
+        for th in THRESHOLDS:
+            out("FLIPS", f"{name} {tname} t={th}: kept default {kept[th]['default']:,}, compat {kept[th]['compat']:,}"
+                + "".join(f"; {w}: {k} {v:,}" for (w, k), v in sorted(flips[th].items())))
         if retest:
             sam_path = f"{p}.retest.sam"
             with open(sam_path, "w") as fh:
