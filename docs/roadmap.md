@@ -17,7 +17,7 @@ The 2026-11-11 plan also aimed to compete directly with metaDMG, DamageProfiler 
 Each milestone ends with passing tests and, where a claim is made, measured evidence (CLAUDE.md §5, §7).
 
 ## Principles
-- **The default score stays PMDtools-equivalent**, so published thresholds (e.g. PMD ≥ 3) keep their meaning. Alternative models and fitted parameters are opt-in and labelled in every output.
+- **The default score stays PMDtools-equivalent for double-stranded libraries**, so published thresholds (e.g. PMD ≥ 3) keep their meaning there. **Single-stranded scores follow the paper's model** (one term per C site, SI Eq. S1) and are on about half of PMDtools' scale; `--pmdtools-compat` keeps PMDtools' ss scale for thresholds tuned on it ([default-vs-compat.md](default-vs-compat.md), reworded 2026-12-02). Alternative models and fitted parameters are opt-in and labelled in every output.
 - **Scope** stays per-read PMD scoring, filtering and damage summaries (CLAUDE.md §7). Taxonomy, contamination estimates, genotyping and quality rescaling remain out of scope unless explicitly agreed.
 - **No performance or accuracy claim without measurements** (hardware, versions, commands, repeated runs).
 
