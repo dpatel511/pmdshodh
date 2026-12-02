@@ -253,3 +253,58 @@ The default score is within 0.3–2.4 points of the best possible on ds librarie
 - **tests/sim:** the simulator, the checks, the scorers, the fit, the evaluation and the real-read mixer. They can be rerun to answer the same questions for new damage shapes or libraries.
 - **This file:** every number above, with its commands and seeds.
 - **Not committed:** the simulated reads and the downloaded NA12878 slice. Both are rebuilt by the commands above.
+
+## 6. A second untreated single-stranded library (milestone 10, 2026-12-03)
+
+Section 4 measured `--PMDconstant 0.05` on one library, and decision C2 documented it as a one-library result. Milestone 10 repeats the measure on a second library. The roadmap's cancel rule: a gain of 3 points or more keeps the README note; under 2 qualifies or withdraws it.
+
+**Library.** ZKU002.A0102 from Zlatý kůň (ENA PRJEB39040, run ERR5343087): single-stranded and not UDG-treated per its ENA record ("SingleStranded_noUDG"), shotgun, aligned to hg19 with the rCRS as `chrMT` (16,569 bp).
+- Only `chrMT` was read. It was fetched over FTP with the run's index: 33,136 records.
+- Reads with mapping quality ≥ 25 and length ≥ 35 bp were kept, one per strand, start and length: 26,753 reads, renamed to `MT`.
+- Two of the roadmap's criteria are not met. The mtDNA has 26,753 reads, not 1 M. The library comes from the same institutes as UKY001 (ENA center: MPI for Evolutionary Anthropology and MPI for the Science of Human History).
+- La Ferrassie 8 (ENA ERR4007890), untreated, was tried first and dropped: 2,284 reads after removing duplicates.
+
+**Damage** (`pmdshodh damage --library ss -r rCRS.fa`; interior = positions 11–25):
+
+| Library | 5′ first base | 5′ interior | 3′ first base | 3′ interior | G→A interior |
+|---|---|---|---|---|---|
+| UKY001.B0102 MT | 28.0% | 6.6% | 19.5% | 7.8% | 0.12% |
+| ZKU002.A0102 MT | 35.6% | 3.7% | 32.1% | 3.7% | 0.13% |
+
+**Parity.** `--pmdtools-compat --library ss` against PMDtools 0.60 `--ss` (pmdshodh at a109c5b), on all 26,753 reads:
+- Scores (`--printDS`): largest difference 7.1 × 10⁻¹⁴.
+- `--threshold 3`: both keep the same 11,386 reads, and the records are identical.
+
+**Mixture.** As in section 4, with the same NA12878 slice, but with 25,000 reads of each population (the library has 26,753). At threshold 3 the default removes 99.84% (seed 101) and 99.86% (seed 102) of the modern reads. Gains are percentage points of ancient reads kept at that removal:
+
+| Scorer | Seed 101 | Seed 102 |
+|---|---|---|
+| default (P 0.3, C 0.01) | 34.42% | 34.84% |
+| `--PMDconstant 0.02` | +0.85 | +1.21 |
+| `--PMDconstant 0.035` | −0.82 | +0.42 |
+| `--PMDconstant 0.05` | −1.65 | −1.02 |
+| `--pmdtools-compat` | −0.70 | −0.54 |
+
+**Result.**
+- `--PMDconstant 0.05` keeps 1.0–1.7 points fewer ancient reads here, against 3.3–3.5 more on UKY001. Under the cancel rule the README note is qualified: it now states both results.
+- The two libraries differ in interior C→T: 6.6–7.8% for UKY001, 3.7% for ZKU002. This fits a floor C that helps only when the damage far from the ends is near or above it, but two libraries cannot show that this is the cause.
+- No C helps by 2 points or more on ZKU002 (best: `--PMDconstant 0.02`, +0.85 and +1.21). Decision C3, estimating C from the data, stays closed: the roadmap reopens it only at +5 or more.
+- Compat separates within 0.7 points of the default at equal removal, as in milestone 8 (docs/default-vs-compat.md).
+
+Caveats:
+- mtDNA only, 25,000 reads per population, and one modern sample, as in section 4.
+- The library's own modern contamination is unknown and counted as ancient, so kept rates understate; the comparisons between scorers stand.
+
+Commands (BAM index downloaded first; HTTPS region queries failed on this server, FTP worked):
+```
+U=ftp://ftp.sra.ebi.ac.uk/vol1/run/ERR534/ERR5343087/ZKU002.A0102.SG.bam
+samtools view -X -b -o zk.chrMT.bam $U ZKU002.A0102.SG.bam.bai chrMT
+samtools view -q 25 zk.chrMT.bam | awk 'BEGIN{OFS="\t"} length($10)>=35{k=and($2,16)":"$4":"length($10); if(!(k in s)){s[k]=1; $3="MT"; print}}' > zk.sam
+( printf '@SQ\tSN:MT\tLN:16569\n'; cat zk.sam ) | samtools view -b -o zk.MT.bam -
+pmdshodh damage --quiet --library ss -r rCRS.fa zk.MT.bam -o zk.damage.json
+samtools view -h zk.MT.bam | python3 pmdtools.0.60.py --printDS --ss > zk.pmdtools.ds
+pmdshodh score --quiet --library ss --pmdtools-compat zk.MT.bam -o zk.compat.tsv
+python3 -I tests/sim/mix_real.py --ancient zk.sam --modern na.sam --contig MT --length 16569 --reads 25000 --seed 101 --out zk_s101
+pmdshodh score --quiet --library ss -r rCRS.fa --pmd-c 0.05 zk_s101.sam -o zk_s101.c0.05.tsv
+python3 -I tests/sim/evaluate.py default=zk_s101.default.tsv c0.05=zk_s101.c0.05.tsv
+```
