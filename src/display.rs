@@ -141,6 +141,8 @@ pub struct RunReport {
     /// First-base 5′ C→T rate, its standard error, and the number of sites, if damage was counted.
     pub first_base: Option<(f64, f64, u64)>,
     pub md_disagreeing: u64,
+    /// Input records flagged as paired (mates not merged into one read).
+    pub paired: u64,
     pub outputs: Vec<String>,
     pub elapsed: Duration,
 }
@@ -245,6 +247,39 @@ impl RunReport {
                     grouped(self.md_disagreeing)
                 )),
             );
+        }
+        if self.paired > 0 {
+            row(
+                "note",
+                style.warn(&format!(
+                    "{} input {}, not merged into one read: each mate is scored on its own{}, \
+                     and its 3′ end is the end of the molecule only when the insert is no longer \
+                     than the read",
+                    grouped(self.paired),
+                    if self.paired == 1 {
+                        "read is a paired mate"
+                    } else {
+                        "reads are paired mates"
+                    },
+                    if self.kept.is_some() {
+                        ", so one mate can be kept without the other"
+                    } else {
+                        ""
+                    }
+                )),
+            );
+        }
+        let empty = if self.reads == 0 {
+            Some("the input has no reads")
+        } else if self.scored == 0 {
+            Some("no read was scored: every read was skipped")
+        } else if self.kept == Some(0) {
+            Some("no read passed the filter: the output has no reads")
+        } else {
+            None
+        };
+        if let Some(e) = empty {
+            row("note", style.warn(e));
         }
         if !self.outputs.is_empty() {
             row("written", self.outputs.join(" · "));
@@ -378,6 +413,7 @@ mod tests {
             skipped: vec![],
             first_base: Some((0.398, 0.025, 372)),
             md_disagreeing: 0,
+            paired: 0,
             outputs: vec!["out.bam".into()],
             elapsed: Duration::from_millis(100),
         }
@@ -439,6 +475,42 @@ mod tests {
         assert!(r.render(Style::plain()).contains("keep 3 ≤ PMD < 10"));
         r.threshold = None;
         assert!(r.render(Style::plain()).contains("keep PMD < 10"));
+    }
+
+    #[test]
+    fn summary_block_notes_paired_mates_and_empty_results() {
+        let mut r = report();
+        let text = r.render(Style::plain());
+        assert!(!text.contains("paired") && !text.contains("no read"));
+
+        r.paired = 1_200;
+        assert!(r.render(Style::plain()).contains(
+            "note      1,200 input reads are paired mates, not merged into one read: each mate is \
+             scored on its own, so one mate can be kept without the other, and its 3′ end"
+        ));
+        r.paired = 1;
+        r.kept = None;
+        let text = r.render(Style::plain());
+        assert!(text.contains("1 input read is a paired mate, not merged"));
+        assert!(!text.contains("kept without"));
+
+        r.paired = 0;
+        r.kept = Some(0);
+        assert!(
+            r.render(Style::plain())
+                .contains("note      no read passed the filter: the output has no reads")
+        );
+        r.scored = 0;
+        r.skipped = vec![("unmapped", 1_500)];
+        let text = r.render(Style::plain());
+        assert!(text.contains("note      no read was scored: every read was skipped"));
+        assert!(!text.contains("passed the filter"));
+        r.reads = 0;
+        r.skipped = vec![];
+        assert!(
+            r.render(Style::plain())
+                .contains("note      the input has no reads")
+        );
     }
 
     #[test]

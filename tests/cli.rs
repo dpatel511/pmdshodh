@@ -2100,6 +2100,45 @@ fn score_to_stdout_writes_nothing_when_the_first_reads_fail() {
     );
 }
 
+/// The summary notes paired mates and a filter that keeps nothing (roadmap milestone 12); neither
+/// changes the exit status.
+#[test]
+fn summary_notes_paired_mates_and_an_empty_filter_result() {
+    let dir = tmp_dir("notes_paired_empty");
+    let sam = dir.join("pair.sam");
+    fs::write(
+        &sam,
+        "@SQ\tSN:chr1\tLN:100\n\
+         r1\t99\tchr1\t1\t60\t4M\t=\t20\t23\tTACG\tIIII\tMD:Z:4\n\
+         r1\t147\tchr1\t20\t60\t4M\t=\t1\t-23\tTACG\tIIII\tMD:Z:4\n",
+    )
+    .unwrap();
+    let out = dir.join("out.sam");
+    let o = run(&["filter", "-t", "3", s(&sam), "-o", s(&out)]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let e = stderr(&o);
+    assert!(
+        e.contains("2 input reads are paired mates, not merged into one read"),
+        "{e}"
+    );
+    assert!(
+        e.contains("so one mate can be kept without the other"),
+        "{e}"
+    );
+    assert!(
+        e.contains("no read passed the filter: the output has no reads"),
+        "{e}"
+    );
+    let o = run(&["score", s(&sam), "-o", s(&dir.join("s.tsv"))]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let e = stderr(&o);
+    assert!(
+        e.contains("2 input reads are paired mates") && !e.contains("kept without"),
+        "{e}"
+    );
+    assert!(!e.contains("no read"), "{e}");
+}
+
 /// `score | head` printed "cannot write output: Broken pipe" and exited 1. Like samtools (killed
 /// by SIGPIPE), pmdshodh now stops quietly with status 141.
 #[cfg(unix)]

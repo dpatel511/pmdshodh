@@ -6,6 +6,9 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+### Added
+- The run summary on stderr notes paired mates that were not merged into one read: each mate is scored on its own, `filter` can keep one mate without the other, and a mate's 3′ end is the end of the molecule only when the insert is no longer than the read. It also notes when the input has no reads, when no read was scored, and when `filter` kept no read. Scores, kept reads, exit status and the JSON run summary are unchanged.
+
 ## [0.3.4] - 2026-11-26
 
 Clearer terminal output and two fixes for error cases. Scores, kept reads, stdout and the JSON run summary (`format_version` 4) are unchanged from 0.3.3.

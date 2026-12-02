@@ -205,7 +205,7 @@ The file uses inline SVG, with no JavaScript, external files or network access, 
 | `2` | Invalid options or invalid input, for example a mapped read without an MD tag (the read is named in the message), or an input with no data at all |
 | `141` | The reader of stdout closed it early (for example `\| head`): pmdshodh stops without a message, as samtools does when SIGPIPE ends it |
 
-Results go to stdout only when requested (`-o -`, or `score`/`damage` without `-o`). Errors and the run summary go to stderr. The summary is a short block: input, read counts, skip reasons, reads kept, first-base damage (when counted), files written, and time. In a terminal, a progress line shows reads, rate and how much of the input has been read, and the summary is coloured. Set `NO_COLOR` to turn colour off. In pipes and pipeline logs there is no progress line and no colour.
+Results go to stdout only when requested (`-o -`, or `score`/`damage` without `-o`). Errors and the run summary go to stderr. The summary is a short block: input, read counts, skip reasons, reads kept, first-base damage (when counted), files written, and time. Notes flag paired mates that were not merged (each mate is scored on its own) and runs that score or keep no reads; they do not change the exit status. In a terminal, a progress line shows reads, rate and how much of the input has been read, and the summary is coloured. Set `NO_COLOR` to turn colour off. In pipes and pipeline logs there is no progress line and no colour.
 
 ## Compatibility with PMDtools
 
