@@ -1207,6 +1207,7 @@ impl Finish<'_> {
                 )
             }),
             md_disagreeing: summary.md_disagreeing(),
+            paired: count(&r["flags"]["paired"]),
             outputs: self.outputs.clone(),
             elapsed,
         };
