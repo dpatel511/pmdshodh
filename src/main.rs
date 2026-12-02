@@ -493,7 +493,8 @@ impl InputFormat {
 }
 
 /// Open `-r` (if given) and the input, and check the input header against the reference before
-/// any record is read. CRAM is decoded with `-r` only (docs/design.md section 11).
+/// any record is read. CRAM is decoded with `-r` only (docs/design.md section 11). Also returns
+/// how many header sequences are missing from the reference.
 fn open_alignments(
     path: &Path,
     model: &ModelArgs,
@@ -503,6 +504,7 @@ fn open_alignments(
         noodles::sam::Header,
         Option<Reference>,
         InputFormat,
+        usize,
     ),
     Failure,
 > {
@@ -577,10 +579,11 @@ fn open_alignments(
         let header = reader.read_header().map_err(invalid_header)?;
         (InputReader::Alignment(reader), header)
     };
-    if let (Some(r), Some(p)) = (reference.as_ref(), reference_path) {
-        check_reference(r, p, &header)?;
-    }
-    Ok((reader, header, reference, format))
+    let missing = match (reference.as_ref(), reference_path) {
+        (Some(r), Some(p)) => check_reference(r, p, &header)?,
+        _ => 0,
+    };
+    Ok((reader, header, reference, format, missing))
 }
 
 /// The input as the user named it ("-" is standard input).
@@ -854,8 +857,11 @@ fn read_batch(
         }
         *n_read += 1;
         if let Some(reference) = reference.as_mut() {
-            let window = fetch_window(reference, header, &record, &mut batch.bases)
-                .map_err(|e| Failure::Input(format!("record {}: {e}", *n_read)))?;
+            let window =
+                fetch_window(reference, header, &record, &mut batch.bases).map_err(|e| {
+                    let name = record.name().map_or_else(|| "*".into(), |n| n.to_string());
+                    Failure::Input(format!("record {} (read {name}): {e}", *n_read))
+                })?;
             batch.windows.push(window);
         }
         batch.records.push(record);
@@ -967,14 +973,23 @@ fn reference_error(path: &Path, e: io::Error) -> Failure {
     ))
 }
 
-/// Check that every header sequence is in the reference with the same length (docs/design.md
-/// section 11).
+/// Check the input header against the reference (docs/design.md section 11): a sequence in both
+/// must have the same length, and at least one header sequence must be in the reference. Header
+/// sequences missing from the reference are allowed, as with `samtools calmd` (issue #88); a read
+/// mapped to one is an input error when it is read. Returns how many are missing.
 fn check_reference(
     reference: &Reference,
     path: &Path,
     header: &noodles::sam::Header,
-) -> Result<(), Failure> {
+) -> Result<usize, Failure> {
+    let mismatch = |what: String| {
+        Failure::Input(format!(
+            "reference {} does not match the input header ({what})",
+            path.display()
+        ))
+    };
     let mut differ = Vec::new();
+    let mut missing = Vec::new();
     for (name, seq) in header.reference_sequences() {
         let name = name.to_string();
         let len = usize::from(seq.length());
@@ -983,18 +998,24 @@ fn check_reference(
             Some(l) => differ.push(format!(
                 "{name} has {len} bases in the header, {l} in the reference"
             )),
-            None => differ.push(format!("{name} is not in the reference")),
+            None => missing.push(name),
         }
     }
+    let n = header.reference_sequences().len();
     if let Some(first) = differ.first() {
-        return Err(Failure::Input(format!(
-            "reference {} does not match the input header ({} of {} sequences differ; {first})",
-            path.display(),
-            differ.len(),
-            header.reference_sequences().len()
+        return Err(mismatch(format!(
+            "{} of {n} sequences have a different length; {first}",
+            differ.len()
         )));
     }
-    Ok(())
+    if n > 0 && missing.len() == n {
+        return Err(mismatch(if n == 1 {
+            format!("{} is not in the reference", missing[0])
+        } else {
+            format!("none of the {n} header sequences is in the reference")
+        }));
+    }
+    Ok(missing.len())
 }
 
 fn score_batch(
@@ -1131,6 +1152,8 @@ struct Finish<'a> {
     threshold: Option<f64>,
     upper_threshold: Option<f64>,
     reference: Option<&'a Path>,
+    /// Header sequences missing from the reference (no read is mapped to them).
+    missing_sequences: usize,
     /// The files written, as the user named them, for the summary block.
     outputs: Vec<String>,
 }
@@ -1208,6 +1231,7 @@ impl Finish<'_> {
             }),
             md_disagreeing: summary.md_disagreeing(),
             paired: count(&r["flags"]["paired"]),
+            missing_sequences: self.missing_sequences,
             outputs: self.outputs.clone(),
             elapsed,
         };
@@ -1225,7 +1249,7 @@ fn run_score(args: &ScoreArgs) -> Result<(), Failure> {
         &[args.output.as_deref(), args.summary.summary.as_deref()],
     )?;
     let mut progress = display::Progress::new("score", args.quiet);
-    let (mut reader, header, mut reference, input_format) =
+    let (mut reader, header, mut reference, input_format, missing_sequences) =
         open_alignments(&args.input, &args.model)?;
     // Both outputs are created before any record is read, so a bad path fails at once.
     let (output, out) = Output::open(args.output.as_deref())?;
@@ -1278,6 +1302,7 @@ fn run_score(args: &ScoreArgs) -> Result<(), Failure> {
         threshold: None,
         upper_threshold: None,
         reference: args.model.reference.as_deref(),
+        missing_sequences,
         outputs: [Some(output_name(args.output.as_deref()))]
             .into_iter()
             .chain([args
@@ -1307,7 +1332,7 @@ fn run_damage(args: &DamageArgs) -> Result<(), Failure> {
         &[args.output.as_deref()],
     )?;
     let mut progress = display::Progress::new("damage", args.quiet);
-    let (mut reader, header, mut reference, input_format) =
+    let (mut reader, header, mut reference, input_format, missing_sequences) =
         open_alignments(&args.input, &args.model)?;
     let json_out = Output::open(args.output.as_deref())?;
     let mut summary = Summary::new(args.range);
@@ -1333,6 +1358,7 @@ fn run_damage(args: &DamageArgs) -> Result<(), Failure> {
         threshold: None,
         upper_threshold: None,
         reference: args.model.reference.as_deref(),
+        missing_sequences,
         outputs: vec![output_name(args.output.as_deref())],
     };
     let json = fin.json(&summary);
@@ -1659,7 +1685,7 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
     )?;
 
     let mut progress = display::Progress::new("filter", args.quiet);
-    let (mut reader, in_header, mut reference, input_format) =
+    let (mut reader, in_header, mut reference, input_format, missing_sequences) =
         open_alignments(&args.input, &args.model)?;
 
     let mut out_header = in_header.clone();
@@ -1755,6 +1781,7 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
         threshold: args.threshold,
         upper_threshold: args.upper_threshold,
         reference: args.model.reference.as_deref(),
+        missing_sequences,
         outputs: [Some(output_name(Some(&args.output)))]
             .into_iter()
             .chain([args

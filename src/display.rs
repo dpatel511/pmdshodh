@@ -143,6 +143,8 @@ pub struct RunReport {
     pub md_disagreeing: u64,
     /// Input records flagged as paired (mates not merged into one read).
     pub paired: u64,
+    /// Header sequences missing from the reference given with `-r`; no read is mapped to them.
+    pub missing_sequences: usize,
     pub outputs: Vec<String>,
     pub elapsed: Duration,
 }
@@ -245,6 +247,25 @@ impl RunReport {
                      before realignment, or against N bases that the aligner replaced, as bwa \
                      does); they were scored from the reference",
                     grouped(self.md_disagreeing)
+                )),
+            );
+        }
+        if self.missing_sequences > 0 {
+            row(
+                "note",
+                style.warn(&format!(
+                    "{} header {} not in the reference; no read is mapped to {}",
+                    grouped(self.missing_sequences as u64),
+                    if self.missing_sequences == 1 {
+                        "sequence is"
+                    } else {
+                        "sequences are"
+                    },
+                    if self.missing_sequences == 1 {
+                        "it"
+                    } else {
+                        "them"
+                    }
                 )),
             );
         }
@@ -414,6 +435,7 @@ mod tests {
             first_base: Some((0.398, 0.025, 372)),
             md_disagreeing: 0,
             paired: 0,
+            missing_sequences: 0,
             outputs: vec!["out.bam".into()],
             elapsed: Duration::from_millis(100),
         }
@@ -510,6 +532,21 @@ mod tests {
         assert!(
             r.render(Style::plain())
                 .contains("note      the input has no reads")
+        );
+    }
+
+    #[test]
+    fn summary_block_notes_header_sequences_missing_from_the_reference() {
+        let mut r = report();
+        assert!(!r.render(Style::plain()).contains("not in the reference"));
+        r.missing_sequences = 81;
+        assert!(r.render(Style::plain()).contains(
+            "note      81 header sequences are not in the reference; no read is mapped to them"
+        ));
+        r.missing_sequences = 1;
+        assert!(
+            r.render(Style::plain())
+                .contains("1 header sequence is not in the reference; no read is mapped to it")
         );
     }
 

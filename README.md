@@ -153,7 +153,7 @@ The defaults are close to the best any damage curve can do on double-stranded li
 | `--range N` | all | Positions from each read end in damage tables (default 30, from 1 to 1000). |
 | `-n, --max-reads N` | `damage` | Stop after N reads. |
 | `-@, --threads N` | all | Threads (default 1, at most 1024). At most N do work at once, so you can pass your CPU allocation. |
-| `-r, --reference FILE` | all | Indexed reference FASTA (`samtools faidx`; bgzip also needs `.gzi`). Reference bases come from it instead of MD tags, and MD tags are checked against it. Every header sequence must be in it with the same length. |
+| `-r, --reference FILE` | all | Indexed reference FASTA (`samtools faidx`; bgzip also needs `.gzi`). Reference bases come from it instead of MD tags, and MD tags are checked against it. Header sequences in it must have the same length; ones missing from it are allowed (and counted) as long as no read is mapped to them. |
 | `--pmdtools-compat` | all | Reproduce PMDtools 0.60, including its bugs ([limits](#limitations)). |
 | `--quiet` | all | Suppress the summary and the progress line on stderr. |
 
