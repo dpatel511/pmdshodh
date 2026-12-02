@@ -103,7 +103,7 @@ Writes only the summary JSON (section 6). It replaces `pmdtools --deamination --
 ### 4.5 Exit status
 - 0: success, including input with only a header.
 - 1: runtime failure (I/O error, write failure, out of memory).
-- 2: invalid options, or invalid input data (e.g. a mapped read without MD, MD that contradicts the CIGAR, a reference missing from the header, input with no data at all). The message names the read and the reason.
+- 2: invalid options, or invalid input data (e.g. a mapped read without MD, MD that contradicts the CIGAR, a reference missing from the header, a read mapped to a sequence missing from `-r`, input with no data at all). The message names the read and the reason.
 - 141: the reader of stdout closed it (`| head`); no message, as for a process ended by SIGPIPE (samtools; agreed 2026-11-18).
 
 The numbers are fixed once released.
@@ -283,7 +283,8 @@ Roadmap milestone 4. Research behind the choices:
 1. **With `-r`, the reference is the truth.** Each read's reference bases come from the FASTA, not from MD, which equals scoring after `samtools calmd`. `pmdshodh filter -r ref.fa -t 3 in.bam -o out.bam` replaces `samtools calmd | pmdtools | samtools view`.
 2. **Stale MD tags are counted.** Reads whose MD tag disagrees with the reference are scored from the reference and counted. One stderr line reports the count unless `--quiet`, and the summary records it. Such tags are typically left stale by realignment, as in the ERR1892229 USER libraries (docs/benchmarks.md).
 3. **Without `-r`:** behaviour is unchanged and MD is required. The error for a read without MD names `-r` as well as `samtools calmd`.
-4. **Checked before any record is read:** every `@SQ` in the header must be in the index with the same length. Otherwise it is an input error, which catches a wrong genome build. MD5 (`M5`) checksums are not computed: hashing a whole genome would cost more than scoring.
+4. **Checked before any record is read:** every `@SQ` in the header that is in the index must have the same length, and at least one must be in the index. Otherwise it is an input error, which catches a wrong genome build or naming (`chr1` against `1`). MD5 (`M5`) checksums are not computed: hashing a whole genome would cost more than scoring.
+   - Header sequences missing from the reference are allowed (changed for issue #88, 2026-12-02): `samtools calmd` accepts them, and BAMs mapped to a whole genome are often scored against a smaller FASTA. The summary on stderr counts them. A read mapped to one is an input error that names the read and the sequence; `samtools calmd` writes such a read without MD and exits 0.
 5. **CRAM input** is detected from the file contents and decoded with `-r`.
    - CRAM without `-r` is an input error.
    - `REF_PATH`, `REF_CACHE` and network downloads are not used, so runs work offline and are reproducible.

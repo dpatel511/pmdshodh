@@ -6,6 +6,9 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+### Changed
+- With `-r`, header sequences that are missing from the reference are allowed, as with `samtools calmd`, so a BAM mapped to a whole genome can be scored against a FASTA with only the sequences its reads are on ([#88](https://github.com/dpatel511/pmdshodh/issues/88)). The summary on stderr counts them. A read mapped to one is an input error that names the read and the sequence. A sequence whose length differs from the reference, or a header that shares no sequence with it, is still an input error before any record is read.
+
 ### Added
 - The run summary on stderr notes paired mates that were not merged into one read: each mate is scored on its own, `filter` can keep one mate without the other, and a mate's 3′ end is the end of the molecule only when the insert is no longer than the read. It also notes when the input has no reads, when no read was scored, and when `filter` kept no read. Scores, kept reads, exit status and the JSON run summary are unchanged.
 

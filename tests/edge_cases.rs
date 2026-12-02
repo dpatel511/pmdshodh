@@ -258,23 +258,82 @@ fn malformed_md_tags_are_input_errors() {
     }
 }
 
-/// With -r, a header sequence missing from the FASTA is an input error. (An empty FASTA sequence
+/// With -r, a header sequence missing from the FASTA is allowed while no read is mapped to it
+/// (issue #88), and noted in the summary. A read mapped to one, a sequence whose length differs,
+/// and a header that shares no sequence with the FASTA are input errors. (An empty FASTA sequence
 /// cannot occur: samtools faidx leaves it out of the index, and SAM requires LN >= 1. A FASTA whose
 /// line lengths differ from its index is audit finding B1, tested with its fix.)
 #[test]
 fn reference_problems_are_input_errors() {
     let dir = tmp_dir("reference");
     let fasta = data("pairs.fa");
-    // c3 is in the header but not in pairs.fa.
-    let reads = dir.join("missing.sam");
-    fs::write(
-        &reads,
-        "@SQ\tSN:c1\tLN:300\n@SQ\tSN:c3\tLN:300\nr1\t0\tc1\t11\t60\t10M\t*\t0\t0\tTAAAAAAAAA\tIIIIIIIIII\n",
-    )
-    .unwrap();
+    let on_c1 = "r1\t0\tc1\t11\t60\t10M\t*\t0\t0\tTAAAAAAAAA\tIIIIIIIIII";
+    let on_c3 = "r2\t0\tc3\t11\t60\t10M\t*\t0\t0\tTAAAAAAAAA\tIIIIIIIIII";
+    let write = |name: &str, text: String| {
+        let path = dir.join(name);
+        fs::write(&path, text).unwrap();
+        path
+    };
+
+    // c3 is in the header but not in pairs.fa, and no read is mapped to it.
+    let header = "@SQ\tSN:c1\tLN:300\n@SQ\tSN:c3\tLN:300\n";
+    let unused = write("unused.sam", format!("{header}{on_c1}\n"));
+    let o = run(&[
+        "score",
+        "-r",
+        s(&fasta),
+        s(&unused),
+        "-o",
+        s(&dir.join("unused.tsv")),
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("1 header sequence is not in the reference"),
+        "{}",
+        stderr(&o)
+    );
+    // The same read scores as with a header that has only c1.
+    let only_c1 = write("only_c1.sam", format!("@SQ\tSN:c1\tLN:300\n{on_c1}\n"));
+    let o2 = run(&[
+        "score",
+        "-r",
+        s(&fasta),
+        s(&only_c1),
+        "-o",
+        s(&dir.join("only_c1.tsv")),
+    ]);
+    assert!(o2.status.success(), "{}", stderr(&o2));
+    assert!(
+        !stderr(&o2).contains("not in the reference"),
+        "{}",
+        stderr(&o2)
+    );
+    assert_eq!(
+        fs::read(dir.join("unused.tsv")).unwrap(),
+        fs::read(dir.join("only_c1.tsv")).unwrap()
+    );
+
+    // A read mapped to c3 is an input error that names the read and the sequence.
+    let used = write("used.sam", format!("{header}{on_c1}\n{on_c3}\n"));
+    input_error(&["score", "--quiet", "-r", s(&fasta), s(&used)], "read r2");
+    input_error(&["score", "--quiet", "-r", s(&fasta), s(&used)], "c3");
+
+    // A length that differs from the FASTA is still an error before any record is read.
+    let length = write("length.sam", format!("@SQ\tSN:c1\tLN:301\n{on_c1}\n"));
     input_error(
-        &["score", "--quiet", "-r", s(&fasta), s(&reads)],
-        "c3 is not in the reference",
+        &["score", "--quiet", "-r", s(&fasta), s(&length)],
+        "c1 has 301 bases in the header, 300 in the reference",
+    );
+
+    // A header that shares no sequence with the FASTA (e.g. "chr1" against "1") is the wrong
+    // reference: an error before any record is read.
+    let none = write(
+        "none.sam",
+        "@SQ\tSN:c3\tLN:300\n@SQ\tSN:c4\tLN:300\n".to_string(),
+    );
+    input_error(
+        &["score", "--quiet", "-r", s(&fasta), s(&none)],
+        "none of the 2 header sequences is in the reference",
     );
 }
 
