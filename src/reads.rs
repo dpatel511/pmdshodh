@@ -4,7 +4,7 @@ use noodles::sam::alignment::Record;
 use noodles::sam::alignment::record::cigar::op::Kind;
 use noodles::sam::alignment::record::data::field::{Tag, Value};
 
-use crate::damage::DamageCounts;
+use crate::damage::{DamageCounts, PatternCounts};
 use crate::sites::{
     CigarOp, ReadScore, Settings, md_from_reference, reference_along_read,
     reference_along_read_from_fasta, reference_along_read_pmdtools, score_read,
@@ -114,13 +114,14 @@ pub enum Outcome {
 }
 
 /// Look at one record. `Err` means the record is invalid input (e.g. a mapped read without MD).
-/// Scored reads are also added to `damage`, if given.
+/// Scored reads are also added to `damage` and `pattern`, if given.
 pub fn process(
     record: &dyn Record,
     settings: &Settings,
     filters: &ReadFilters,
     reference: Option<&[u8]>,
     damage: Option<&mut DamageCounts>,
+    pattern: Option<&mut PatternCounts>,
 ) -> Result<Outcome, String> {
     let fields = Fields {
         flags: &|| record.flags(),
@@ -130,7 +131,7 @@ pub fn process(
         quality_scores: &|| record.quality_scores().iter().collect(),
         md: &|| record.data().get(&Tag::MISMATCHED_POSITIONS),
     };
-    process_fields(&fields, settings, filters, reference, damage)
+    process_fields(&fields, settings, filters, reference, damage, pattern)
 }
 
 /// [`process`] for a BAM record, reading its fields directly instead of through the generic
@@ -141,6 +142,7 @@ pub fn process_bam(
     filters: &ReadFilters,
     reference: Option<&[u8]>,
     damage: Option<&mut DamageCounts>,
+    pattern: Option<&mut PatternCounts>,
 ) -> Result<Outcome, String> {
     let fields = Fields {
         flags: &|| Ok(record.flags()),
@@ -150,7 +152,7 @@ pub fn process_bam(
         quality_scores: &|| Ok(record.quality_scores().as_ref().to_vec()),
         md: &|| record.data().get(&Tag::MISMATCHED_POSITIONS),
     };
-    process_fields(&fields, settings, filters, reference, damage)
+    process_fields(&fields, settings, filters, reference, damage, pattern)
 }
 
 type Field<'a, T> = &'a dyn Fn() -> T;
@@ -183,6 +185,7 @@ fn process_fields(
     filters: &ReadFilters,
     reference: Option<&[u8]>,
     damage: Option<&mut DamageCounts>,
+    pattern: Option<&mut PatternCounts>,
 ) -> Result<Outcome, String> {
     let flags = (record.flags)().map_err(|e| format!("invalid FLAG: {e}"))?;
     let flagged = flags.bits() & filters.skip_flags != 0;
@@ -190,15 +193,17 @@ fn process_fields(
         if flagged {
             return Ok(Outcome::Skipped(SkipReason::Flags));
         }
-        return score_fields(record, settings, filters, reference, damage);
+        return score_fields(record, settings, filters, reference, damage, pattern);
     }
     let placed =
         settings.pmdtools_compat && !flagged && (record.cigar)().is_ok_and(|c| !c.is_empty());
     if !placed {
         return Ok(Outcome::Skipped(SkipReason::Unmapped));
     }
-    Ok(score_fields(record, settings, filters, None, damage)
-        .unwrap_or(Outcome::Skipped(SkipReason::Unmapped)))
+    Ok(
+        score_fields(record, settings, filters, None, damage, pattern)
+            .unwrap_or(Outcome::Skipped(SkipReason::Unmapped)),
+    )
 }
 
 fn score_fields(
@@ -207,6 +212,7 @@ fn score_fields(
     filters: &ReadFilters,
     reference: Option<&[u8]>,
     damage: Option<&mut DamageCounts>,
+    pattern: Option<&mut PatternCounts>,
 ) -> Result<Outcome, String> {
     let flags = (record.flags)().map_err(|e| format!("invalid FLAG: {e}"))?;
     // A missing mapping quality (255) is kept by any threshold, as in PMDtools.
@@ -270,7 +276,9 @@ fn score_fields(
     }
 
     let reverse = flags.is_reverse_complemented();
-    let (refs, md_check) = match reference {
+    // `refs` is the correct reconstruction; with compat, scoring and the damage tables use
+    // PMDtools' (`compat_refs`), and the pattern counters still use `refs`.
+    let (refs, compat_refs, md_check) = match reference {
         // `-r`: the reference is the truth; MD, if present, is only compared with it.
         Some(window) => {
             let refs = reference_along_read_from_fasta(&seq, &cigar, window)?;
@@ -293,14 +301,12 @@ fn score_fields(
                 }
                 Some(_) => MdCheck::Disagrees,
             };
-            let refs = if settings.pmdtools_compat {
-                // As `samtools calmd | pmdtools`: PMDtools' reconstruction of a calmd MD tag.
+            // As `samtools calmd | pmdtools`: PMDtools' reconstruction of a calmd MD tag.
+            let compat_refs = settings.pmdtools_compat.then(|| {
                 let md = md_from_reference(&seq, &cigar, window);
                 reference_along_read_pmdtools(&seq, &cigar, &md, reverse)
-            } else {
-                refs
-            };
-            (refs, md_check)
+            });
+            (refs, compat_refs, md_check)
         }
         None => {
             let md = match (record.md)() {
@@ -315,18 +321,19 @@ fn score_fields(
                 Some(Err(e)) => return Err(format!("invalid MD tag: {e}")),
             };
             // Always validate with the correct reconstruction, so invalid records are rejected in both modes.
-            let mut refs = reference_along_read(&seq, &cigar, &md)?;
-            if settings.pmdtools_compat {
-                refs = reference_along_read_pmdtools(&seq, &cigar, &md, reverse);
-            }
-            (refs, MdCheck::NotChecked)
+            let refs = reference_along_read(&seq, &cigar, &md)?;
+            let compat_refs = settings
+                .pmdtools_compat
+                .then(|| reference_along_read_pmdtools(&seq, &cigar, &md, reverse));
+            (refs, compat_refs, MdCheck::NotChecked)
         }
     };
+    let scoring_refs = compat_refs.as_deref().unwrap_or(&refs);
     // PMDtools drops a read whose rebuilt reference has no uppercase A, C, G or T ("bad reference
     // sequence reconstruction"): all N, all `=` read bases, or lowercase MD letters (black-box
     // probes, docs/blackbox.md 1.6e). Default mode scores such a read: it has no sites.
     if settings.pmdtools_compat
-        && !refs
+        && !scoring_refs
             .iter()
             .any(|r| matches!(r, Some(b'A' | b'C' | b'G' | b'T')))
     {
@@ -353,10 +360,13 @@ fn score_fields(
         );
     };
     if let Some(d) = damage {
-        d.add_read(&seq, &qual, &refs, reverse, settings);
+        d.add_read(&seq, &qual, scoring_refs, reverse, settings);
+    }
+    if let Some(p) = pattern {
+        p.add_read(&seq, &qual, &refs, reverse, settings.min_baseq);
     }
     Ok(Outcome::Scored {
-        score: score_read(&seq, &qual, &refs, reverse, settings),
+        score: score_read(&seq, &qual, scoring_refs, reverse, settings),
         length: seq.len(),
         md: md_check,
     })

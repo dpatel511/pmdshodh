@@ -7,7 +7,7 @@ use std::io::BufReader;
 
 use libfuzzer_sys::fuzz_target;
 use noodles::sam;
-use pmdshodh::damage::DamageCounts;
+use pmdshodh::damage::{DamageCounts, PatternCounts};
 use pmdshodh::model::Params;
 use pmdshodh::reads::{Outcome, ReadFilters, process};
 use pmdshodh::sites::{Library, Settings, Treatment};
@@ -52,11 +52,19 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let mut damage = DamageCounts::new(30);
+    let mut pattern = PatternCounts::default();
     for record in reader.records().take(64) {
         let Ok(record) = record else {
             break;
         };
-        check(process(&record, &settings, &filters, None, Some(&mut damage)));
+        check(process(
+            &record,
+            &settings,
+            &filters,
+            None,
+            Some(&mut damage),
+            Some(&mut pattern),
+        ));
         // With -r: a reference window as long as the alignment's reference span. noodles' lazy
         // CIGAR iterator repeats an error without advancing, so stop at the first one (as
         // pmdshodh's own `collect` does).
@@ -72,6 +80,13 @@ fuzz_target!(|data: &[u8]| {
             continue;
         }
         let window: Vec<u8> = REFERENCE.iter().copied().cycle().take(span).collect();
-        check(process(&record, &settings, &filters, Some(&window), Some(&mut damage)));
+        check(process(
+            &record,
+            &settings,
+            &filters,
+            Some(&window),
+            Some(&mut damage),
+            Some(&mut pattern),
+        ));
     }
 });

@@ -140,6 +140,8 @@ pub struct RunReport {
     pub skipped: Vec<(&'static str, u64)>,
     /// First-base 5′ C→T rate, its standard error, and the number of sites, if damage was counted.
     pub first_base: Option<(f64, f64, u64)>,
+    /// Where the damage pattern disagrees with `--library` or `--treatment` (src/mode_check.rs).
+    pub mode_notes: Vec<String>,
     pub md_disagreeing: u64,
     /// Input records flagged as paired (mates not merged into one read).
     pub paired: u64,
@@ -238,6 +240,9 @@ impl RunReport {
                     if n == 1 { "" } else { "s" }
                 ),
             );
+        }
+        for note in &self.mode_notes {
+            row("note", style.warn(note));
         }
         if self.md_disagreeing > 0 {
             row(
@@ -433,6 +438,7 @@ mod tests {
             kept: Some(524),
             skipped: vec![],
             first_base: Some((0.398, 0.025, 372)),
+            mode_notes: vec![],
             md_disagreeing: 0,
             paired: 0,
             missing_sequences: 0,
@@ -548,6 +554,17 @@ mod tests {
             r.render(Style::plain())
                 .contains("1 header sequence is not in the reference; no read is mapped to it")
         );
+    }
+
+    #[test]
+    fn summary_block_notes_a_damage_pattern_that_disagrees_with_the_mode() {
+        let mut r = report();
+        r.mode_notes = vec!["library note".into(), "treatment note".into()];
+        let text = r.render(Style::plain());
+        assert!(text.contains(
+            "  damage    5′ C→T at the first base 39.8% ± 2.5% (372 sites)\n  \
+             note      library note\n  note      treatment note\n  written"
+        ));
     }
 
     #[test]

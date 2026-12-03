@@ -4,6 +4,7 @@
 use std::fs::File;
 
 use noodles_util::alignment;
+use pmdshodh::damage::{DamageCounts, PatternCounts};
 use pmdshodh::model::Params;
 use pmdshodh::reads::{Outcome, ReadFilters, process};
 use pmdshodh::sites::{Library, Settings, Treatment};
@@ -66,7 +67,14 @@ fn read_scores_match_pmdtools_0_60_in_all_modes() {
             let record = record.unwrap();
             assert_eq!(record.name().unwrap().to_string(), row[0], "read order");
             let want: f64 = row[col + 1].parse().unwrap();
-            let got = match process(record.as_ref(), &s, &ReadFilters::default(), None, None) {
+            let got = match process(
+                record.as_ref(),
+                &s,
+                &ReadFilters::default(),
+                None,
+                None,
+                None,
+            ) {
                 Ok(Outcome::Scored { score, .. }) => score.pmds,
                 other => panic!("{mode} {}: expected a score, got {other:?}", row[0]),
             };
@@ -112,9 +120,14 @@ fn default_mode_matches_pmdtools_where_its_reference_is_correct() {
             .iter()
             .any(|k| matches!(k, Kind::Deletion | Kind::SequenceMatch));
         let want: f64 = row[1].parse().unwrap();
-        let Ok(Outcome::Scored { score: got, .. }) =
-            process(record.as_ref(), &s, &ReadFilters::default(), None, None)
-        else {
+        let Ok(Outcome::Scored { score: got, .. }) = process(
+            record.as_ref(),
+            &s,
+            &ReadFilters::default(),
+            None,
+            None,
+            None,
+        ) else {
             panic!("{}: not scored", row[0]);
         };
         if gap_path && triggers {
@@ -139,4 +152,55 @@ fn default_mode_matches_pmdtools_where_its_reference_is_correct() {
         affected_differ > 0,
         "fixture should exercise the PMDtools bug"
     );
+}
+
+/// The mode check's pattern counters are the same in every mode, with and without
+/// --pmdtools-compat: they use the correct reference reconstruction even where compat scores
+/// with PMDtools' (reads with an insertion or soft clip and a deletion or '=' operation).
+#[test]
+fn pattern_counts_are_the_same_in_every_mode() {
+    let count = |s: &Settings| {
+        let mut reader = alignment::io::reader::Builder::default()
+            .build_from_reader(File::open(data("reads_random.sam")).unwrap())
+            .unwrap();
+        let header = reader.read_header().unwrap();
+        let (mut damage, mut pattern) = (DamageCounts::new(30), PatternCounts::default());
+        for record in reader.records(&header) {
+            let record = record.unwrap();
+            let outcome = process(
+                record.as_ref(),
+                s,
+                &ReadFilters::default(),
+                None,
+                Some(&mut damage),
+                Some(&mut pattern),
+            );
+            assert!(matches!(outcome, Ok(Outcome::Scored { .. })), "{s:?}");
+        }
+        (damage, pattern)
+    };
+    let mut s = settings("ds");
+    s.min_baseq = 20;
+    let (damage, expected) = count(&s);
+    assert!(expected.three_prime_c.sites > 0 && expected.five_prime_first.changed > 0);
+    for library in [Library::DoubleStranded, Library::SingleStranded] {
+        for treatment in [Treatment::None, Treatment::Half, Treatment::Full] {
+            for pmdtools_compat in [false, true] {
+                let s = Settings {
+                    library,
+                    treatment,
+                    pmdtools_compat,
+                    ..s
+                };
+                assert_eq!(count(&s).1, expected, "{s:?}");
+            }
+        }
+    }
+    // The fixture does exercise compat's reconstruction: untreated tables (which count every
+    // site, like the pattern counters) differ between compat and default mode.
+    let default = Settings {
+        pmdtools_compat: false,
+        ..s
+    };
+    assert_ne!(count(&default).0, damage);
 }
