@@ -19,6 +19,7 @@ pmdshodh scores every read in a SAM, BAM or CRAM file for ancient DNA damage, ke
 - [Overview](#overview)
 - [Installation](#installation)
 - [Quick start](#quick-start)
+- [User guide](docs/user-guide.md) and [migrating from PMDtools](docs/migrating-from-pmdtools.md)
 - [Commands](#commands)
 - [Options](#options)
 - [Output](#output)
@@ -75,6 +76,8 @@ pmdshodh needs each read's reference bases. Either pass the reference with `-r`,
 - **Aligners tested without MD tags:** strobealign 0.20.0, minimap2 2.31 (`-ax sr`, without `--MD`) and bowtie2 2.5.5 (MD tags removed), single-end and paired. Scored with `-r`, every read's score, the kept reads and the damage tables equal those after `samtools calmd` (see Validation).
 
 ## Quick start
+
+New to pmdshodh? The [user guide](docs/user-guide.md) walks through a first run. Coming from PMDtools? See [migrating from PMDtools](docs/migrating-from-pmdtools.md).
 
 ```bash
 # Keep reads with PMD score >= 3 (double-stranded library, no UDG treatment)

@@ -1,5 +1,7 @@
 # Phase 2: feature survey — 2026-11-11
 
+> This is a dated design record (see the date in the title). Current behaviour is described in the [README](../README.md) and the [user guide](user-guide.md); PMDtools options and their pmdshodh equivalents are in [migrating from PMDtools](migrating-from-pmdtools.md).
+
 Purpose: list what PMDtools and neighbouring tools offer, what pipelines actually use, and what a MultiQC report needs, then propose a v0.1 scope for discussion. Builds on [literature.md](literature.md); nothing here is decided until agreed in phase 4.
 
 Sources:
