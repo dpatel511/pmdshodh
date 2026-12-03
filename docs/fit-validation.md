@@ -254,9 +254,63 @@ The default score is within 0.3–2.4 points of the best possible on ds librarie
 - **This file:** every number above, with its commands and seeds.
 - **Not committed:** the simulated reads and the downloaded NA12878 slice. Both are rebuilt by the commands above.
 
-## 6. A second untreated single-stranded library (milestone 10, 2026-12-03)
+## 6. More untreated single-stranded libraries (milestone 10, 2026-12-03)
 
-Section 4 measured `--PMDconstant 0.05` on one library, and decision C2 documented it as a one-library result. Milestone 10 repeats the measure on a second library. The roadmap's cancel rule: a gain of 3 points or more keeps the README note; under 2 qualifies or withdraws it.
+Section 4 measured `--PMDconstant 0.05` on one library, and decision C2 documented it as a one-library result. Milestone 10 repeats the measure on a second library. The roadmap's criteria for that library are:
+- it is public;
+- its paper states no UDG/USER treatment;
+- it was built with an ss protocol;
+- it has at least 1 M mapped reads;
+- it comes from another lab than UKY001.
+
+The cancel rule: a gain of 3 points or more keeps the README note; under 2 qualifies or withdraws it. Section 6.1 is the library that meets every criterion. Section 6.2 is a library measured first that misses two of them; it is kept as more data.
+
+### 6.1 Ancient wolf SC19.MCJ015, library MCJ066-2 (meets the criteria)
+
+**Library.** Library MCJ066-2 of SC19.MCJ015, a Pleistocene wolf from the Yukon, from Bergström et al. 2022 (Nature 607:313, doi:10.1038/s41586-022-04824-9).
+- **Where it was built:** the UCSC Paleogenomics Lab, with the single-stranded SCR protocol (Kapp, Green and Shapiro 2021, J. Hered. 112:241).
+- **Treatment:** the paper names USER enzyme only for other labs' double-stranded libraries. The SCR ligates adapters to the native molecules and, its paper says, must be amplified with a uracil-tolerant polymerase.
+- **Data:** ENA PRJEB42199, analysis ERZ7932076. It is one BAM for the sample on CanFam3.1, with the reads of libraries MCJ066-1 and MCJ066-2 (ENA center: the Francis Crick Institute, where it was sequenced).
+- **What was read:**
+  - `chrM`, `chr33` and `chr34` were fetched over HTTPS with the BAM's index, and the reads of library MCJ066-2 were taken (`samtools view -l`).
+  - That gives 1,438,894 reads: 584,412 on chr33, 844,979 on chr34 and 9,503 on chrM.
+  - MD tags were recomputed with `samtools calmd` against those three sequences from UCSC canFam3. It changed MD only where the reference has N.
+
+**Damage** (mapping quality ≥ 25, length ≥ 35 bp, one read per strand, start and length; as in section 4):
+
+| Sequence | Reads | 5′ first base | 5′ interior | 3′ first base | 3′ interior | G→A interior |
+|---|---|---|---|---|---|---|
+| chr33 | 510,196 | 18.7% | 3.9% | 17.8% | 3.9% | 0.20% |
+| chr34 | 737,661 | 18.8% | 4.0% | 17.7% | 4.0% | 0.21% |
+| chrM | 8,336 | 18.8% | 7.9% | 17.2% | 7.4% | 3.8% |
+
+C→T at both ends and flat G→A are the pattern of an untreated ss library. On chrM, the 3.8% G→A is the wolf mtDNA's difference from the dog reference, not damage. That difference would raise the ancient reads' interior C→T and not the modern dog's, so the mixture uses the nuclear chromosomes instead.
+
+**Parity.** `--pmdtools-compat --library ss` against PMDtools 0.60 `--ss` (pmdshodh at a109c5b), on all 1,438,894 reads:
+- Scores (`--printDS`): largest difference 9.2 × 10⁻¹⁴.
+- `--threshold 3`: both keep the same 487,360 reads, and the records are identical.
+
+**Mixture.** As in section 4, on one chromosome at a time.
+- **Modern reads:** a modern dog, 154H-Dog (host tissue in the CTVT mtDNA study, ENA PRJEB13152, analysis ERZ296117, bwa on CanFam3.1). Its reads on 33 and 34 with mapping quality ≥ 25 were used: 120,073 and 165,242 reads.
+- **Divergence check:** the dog's interior C→T is 0.18–0.30% and its G→A 0.20–0.26%. That is about the wolf's interior G→A (0.20–0.21%), so differences from the reference add about the same to both populations.
+- **Size:** 100,000 reads of each population per run.
+
+At threshold 3 the default removes 99.74% and 99.77% of the modern reads on chr33, and 99.64% on chr34. Gains are percentage points of ancient reads kept at that removal:
+
+| Scorer | chr33, seed 101 | chr33, seed 102 | chr34, seed 101 | chr34, seed 102 |
+|---|---|---|---|---|
+| default (P 0.3, C 0.01) | 26.85% | 26.81% | 27.21% | 27.48% |
+| `--PMDconstant 0.02` | +0.47 | +0.42 | +0.36 | +0.33 |
+| `--PMDconstant 0.035` | −0.87 | −1.10 | −0.89 | −1.11 |
+| `--PMDconstant 0.05` | −2.39 | −2.78 | −2.59 | −2.66 |
+| `--pmdtools-compat` | +0.01 | −0.33 | −1.77 | −0.36 |
+
+Caveats:
+- These are nuclear reads, where UKY001 (section 4) and ZKU002 (6.2) are mtDNA.
+- One modern sample, whose paired-end reads are cut to the ancient lengths.
+- The library's own modern contamination is unknown and counted as ancient, so kept rates understate; the comparisons between scorers stand.
+
+### 6.2 ZKU002.A0102 mtDNA (misses two criteria; kept as more data)
 
 **Library.** ZKU002.A0102 from Zlatý kůň (ENA PRJEB39040, run ERR5343087): single-stranded and not UDG-treated per its ENA record ("SingleStranded_noUDG"), shotgun, aligned to hg19 with the rCRS as `chrMT` (16,569 bp).
 - Only `chrMT` was read. It was fetched over FTP with the run's index: 33,136 records.
@@ -275,7 +329,7 @@ Section 4 measured `--PMDconstant 0.05` on one library, and decision C2 document
 - Scores (`--printDS`): largest difference 7.1 × 10⁻¹⁴.
 - `--threshold 3`: both keep the same 11,386 reads, and the records are identical.
 
-**Mixture.** As in section 4, with the same NA12878 slice, but with 25,000 reads of each population (the library has 26,753). At threshold 3 the default removes 99.84% (seed 101) and 99.86% (seed 102) of the modern reads. Gains are percentage points of ancient reads kept at that removal:
+**Mixture.** As in section 4, with the same NA12878 slice, but with 25,000 reads of each population (the library has 26,753). At threshold 3 the default removes 99.84% (seed 101) and 99.86% (seed 102) of the modern reads:
 
 | Scorer | Seed 101 | Seed 102 |
 |---|---|---|
@@ -285,17 +339,41 @@ Section 4 measured `--PMDconstant 0.05` on one library, and decision C2 document
 | `--PMDconstant 0.05` | −1.65 | −1.02 |
 | `--pmdtools-compat` | −0.70 | −0.54 |
 
-**Result.**
-- `--PMDconstant 0.05` keeps 1.0–1.7 points fewer ancient reads here, against 3.3–3.5 more on UKY001. Under the cancel rule the README note is qualified: it now states both results.
-- The two libraries differ in interior C→T: 6.6–7.8% for UKY001, 3.7% for ZKU002. This fits a floor C that helps only when the damage far from the ends is near or above it, but two libraries cannot show that this is the cause.
-- No C helps by 2 points or more on ZKU002 (best: `--PMDconstant 0.02`, +0.85 and +1.21). Decision C3, estimating C from the data, stays closed: the roadmap reopens it only at +5 or more.
-- Compat separates within 0.7 points of the default at equal removal, as in milestone 8 (docs/default-vs-compat.md).
+Caveats: mtDNA only, 25,000 reads per population, and one modern sample, as in section 4.
 
-Caveats:
-- mtDNA only, 25,000 reads per population, and one modern sample, as in section 4.
-- The library's own modern contamination is unknown and counted as ancient, so kept rates understate; the comparisons between scorers stand.
+### 6.3 Result
 
-Commands (BAM index downloaded first; HTTPS region queries failed on this server, FTP worked):
+- **`--PMDconstant 0.05` against the default:**
+  - on the wolf library, which meets the criteria: 2.4–2.8 points fewer ancient reads kept;
+  - on ZKU002: 1.0–1.7 points fewer;
+  - on UKY001: 3.3–3.5 points more.
+
+  Under the cancel rule the README note stays qualified: the setting helped one of three libraries, so the default is kept unless a test on your own data shows a gain.
+- **Interior C→T:** it is about 4% in the two libraries where 0.05 lost (3.7% and 3.9–4.0%), and 6.6–7.8% in UKY001, where it gained. This fits a floor C that helps only when the damage far from the ends is near or above it. Three libraries cannot show that this is the cause.
+- **Estimating C:** no C helps by 2 points or more on either new library. The best is `--PMDconstant 0.02`: +0.33 to +0.47 on the wolf and +0.85 to +1.21 on ZKU002. Decision C3, estimating C from the data, stays closed: the roadmap reopens it only at +5 or more.
+- **Compat:** it separates within 1.8 points of the default at equal removal, as in milestone 8 (docs/default-vs-compat.md).
+
+### 6.4 Commands
+
+Wolf (BAM indexes downloaded first; HTTPS region queries worked here, FTP did not):
+```
+W=https://ftp.sra.ebi.ac.uk/vol1/analysis/ERZ793/ERZ7932076/SC19.MCJ015.bam
+D=https://ftp.sra.ebi.ac.uk/vol1/analysis/ERZ296/ERZ296117/154H-Dog.bam
+samtools view -b -X -o wolf.reg.bam $W SC19.MCJ015.bam.bai chrM chr33 chr34
+samtools view -b -X -o dog.reg.bam $D 154H-Dog.bam.bai MT 33 34
+# canfam3.sub.fa: chrM, chr33, chr34 from https://api.genome.ucsc.edu/getData/sequence?genome=canFam3;chrom=...
+samtools view -b -l MCJ066-2 wolf.reg.bam | samtools calmd -b - canfam3.sub.fa > wolf.bam
+samtools view -h wolf.bam | python3 pmdtools.0.60.py --printDS --ss > wolf.pmdtools.ds
+pmdshodh score --quiet --library ss --pmdtools-compat wolf.bam -o wolf.compat.tsv
+samtools index wolf.bam
+samtools view -q 25 wolf.bam chr33 | awk 'length($10)>=35{k=and($2,16)":"$4":"length($10); if(!(k in s)){s[k]=1; print}}' > anc.chr33.sam
+samtools view -q 25 -F 0x904 dog.reg.bam 33 > dog.chr33.sam
+python3 -I tests/sim/mix_real.py --ancient anc.chr33.sam --modern dog.chr33.sam --contig chr33 --length 31377067 --reads 100000 --seed 101 --out mix
+pmdshodh score --quiet --library ss -r chr33.fa --pmd-c 0.05 mix.sam -o mix.c0.05.tsv
+python3 -I tests/sim/evaluate.py default=mix.default.tsv c0.05=mix.c0.05.tsv
+```
+
+ZKU002 (BAM index downloaded first; HTTPS region queries failed on this server, FTP worked):
 ```
 U=ftp://ftp.sra.ebi.ac.uk/vol1/run/ERR534/ERR5343087/ZKU002.A0102.SG.bam
 samtools view -X -b -o zk.chrMT.bam $U ZKU002.A0102.SG.bam.bai chrMT
