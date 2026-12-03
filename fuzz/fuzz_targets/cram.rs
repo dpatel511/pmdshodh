@@ -78,6 +78,7 @@ fuzz_target!(|data: &[u8]| {
         min_mapq: 0,
         no_clips: false,
         no_indels: false,
+        skip_flags: 0,
     };
     for _ in 0..16 {
         let Ok(containers) = reader.read_containers(4) else {

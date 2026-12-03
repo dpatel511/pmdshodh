@@ -233,6 +233,7 @@ fn usage_errors_exit_2() {
         vec!["filter", "-t", "3", input, "-o", "x.cram"], // unsupported output
         vec!["score", "--pmd-p", "1.5", input],           // parameter out of range
         vec!["score", "missing-file.sam"],
+        vec!["score", "--skip-flags", "unmapped", input], // unknown flag name
     ] {
         let o = run(&args);
         assert_eq!(o.status.code(), Some(2), "{args:?}");
@@ -373,7 +374,9 @@ fn damage_table_matches_pmdtools_deamination() {
 #[test]
 fn summary_json_counts_and_versions() {
     let j = damage_json(&[]);
-    assert_eq!(j["format_version"], 4);
+    assert_eq!(j["format_version"], 5);
+    assert_eq!(j["filters"]["skip_flags"], serde_json::json!([]));
+    assert_eq!(j["reads"]["skipped"]["skip_flags"], 0);
     assert_eq!(j["reference"]["bases_from"], "md");
     assert!(j["reference"]["md_tags"].is_null());
     assert_eq!(j["reads"]["input"], 1500);

@@ -11,7 +11,7 @@ use crate::model::NULL_BACKGROUND;
 use crate::reads::{MdCheck, ReadFilters, SkipReason};
 use crate::sites::{Library, ReadScore, Settings, Treatment};
 
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 const HIST_MIN: f64 = -20.0;
 const HIST_MAX: f64 = 40.0;
 const HIST_BIN: f64 = 0.5;
@@ -198,6 +198,7 @@ impl Summary {
                 "min_baseq": s.min_baseq,
                 "no_clips": info.filters.no_clips,
                 "no_indels": info.filters.no_indels,
+                "skip_flags": info.filters.skip_flag_names(),
             },
             "reads": {
                 "input": self.input,
@@ -273,6 +274,37 @@ mod tests {
         assert_eq!(s.histogram[39], 1); // -0.25 in [-0.5, 0)
         assert_eq!(s.histogram[40], 2); // 0.0 and 0.49 in [0, 0.5)
         assert_eq!(s.histogram[119], 1); // 39.99
+    }
+
+    #[test]
+    fn skip_flags_are_listed_in_canonical_order_and_counted_last() {
+        let info = |skip_flags| RunInfo {
+            subcommand: "damage",
+            command: String::new(),
+            input: String::new(),
+            input_format: "sam",
+            settings: settings(),
+            filters: ReadFilters {
+                skip_flags,
+                ..ReadFilters::default()
+            },
+            threshold: None,
+            upper_threshold: None,
+            reference: None,
+        };
+        let mut s = Summary::new(5);
+        s.add_skipped(SkipReason::Flags);
+        let j = s.to_json(&info(0));
+        assert_eq!(j["format_version"], 5);
+        assert_eq!(j["filters"]["skip_flags"], json!([]));
+        assert_eq!(j["reads"]["skipped"]["skip_flags"], 1);
+        // qcfail, duplicate and secondary bits, set in no particular order.
+        let j = s.to_json(&info(0x200 | 0x400 | 0x100));
+        assert_eq!(
+            j["filters"]["skip_flags"],
+            json!(["secondary", "duplicate", "qcfail"])
+        );
+        assert_eq!(SkipReason::ALL.last(), Some(&SkipReason::Flags));
     }
 
     #[test]

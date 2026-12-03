@@ -606,7 +606,7 @@ fn compat_drops_reads_without_reference_bases_like_pmdtools() {
     let j = damage_json(&input, &["--pmdtools-compat"]);
     assert_eq!(j["reads"]["skipped"]["no_reference_bases"], 6);
     assert_eq!(j["reads"]["scored"], 1);
-    assert_eq!(j["format_version"], 4);
+    assert_eq!(j["format_version"], 5);
     // Default mode scores all seven (`=` bases need -r there, so that read is left out).
     let default_input = sam(
         &dir,
@@ -757,6 +757,143 @@ fn every_read_layout_is_scored_counted_and_kept_unchanged() {
     let o = run(&["filter", "--quiet", "-t", "0", s(&input), "-o", s(&out)]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(records_of(&out), records);
+}
+
+/// `--skip-flags` (issue #94): a mapped read with a listed flag is skipped and counted as
+/// `skip_flags`, in both modes, before the MAPQ check; an unflagged read is scored. An unmapped
+/// read with a listed flag still counts as unmapped, and compat no longer scores a placed one.
+/// The summary lists the flags in a fixed order, whatever order or repeats were given.
+#[test]
+fn skip_flags_skips_listed_flags_only() {
+    let dir = tmp_dir("skip_flags");
+    let r = |name: &str, flag: u16, mapq: u8| {
+        format!("{name}\t{flag}\tc\t11\t{mapq}\t10M\t*\t0\t0\tTAAAAAAAAA\tIIIIIIIIII\tMD:Z:0C9")
+    };
+    let records = [
+        r("single", 0, 37),
+        r("secondary", 256, 37),
+        r("supplementary", 2048, 37),
+        r("duplicate", 1024, 37),
+        r("qcfail", 512, 37),
+        r("secondary_lowmapq", 256, 10),
+        // Unmapped and secondary: no alignment, and placed (scored by compat without the option).
+        "unmapped_secondary\t260\t*\t0\t0\t*\t*\t0\t0\tTAAAAAAAAA\tIIIIIIIIII".to_string(),
+        r("placed_secondary", 260, 37),
+    ];
+    let input = sam(
+        &dir,
+        "flags.sam",
+        &records.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let names = |args: &[&str]| -> Vec<String> {
+        scores(&[args, &[s(&input)]].concat())
+            .into_iter()
+            .map(|(n, _, _)| n)
+            .collect()
+    };
+    for mode in [&[][..], &["--pmdtools-compat"]] {
+        let compat = !mode.is_empty();
+        let placed: &[&str] = if compat { &["placed_secondary"] } else { &[] };
+        let all = [
+            &[
+                "single",
+                "secondary",
+                "supplementary",
+                "duplicate",
+                "qcfail",
+                "secondary_lowmapq",
+            ][..],
+            placed,
+        ]
+        .concat();
+        assert_eq!(
+            names(mode),
+            all,
+            "{mode:?}: no option scores every mapped read"
+        );
+        for flag in ["secondary", "supplementary", "duplicate", "qcfail"] {
+            let args = [mode, &["--skip-flags", flag]].concat();
+            let skipped = if flag == "secondary" {
+                vec!["secondary", "secondary_lowmapq", "placed_secondary"]
+            } else {
+                vec![flag]
+            };
+            let want: Vec<&str> = all
+                .iter()
+                .copied()
+                .filter(|n| !skipped.contains(n))
+                .collect();
+            assert_eq!(names(&args), want, "{args:?}");
+            let j = damage_json(&input, &args);
+            assert_eq!(j["filters"]["skip_flags"], serde_json::json!([flag]));
+            let mapped_skipped = if flag == "secondary" { 2 } else { 1 };
+            assert_eq!(
+                j["reads"]["skipped"]["skip_flags"], mapped_skipped,
+                "{args:?}"
+            );
+            let unmapped = if compat && flag != "secondary" { 1 } else { 2 };
+            assert_eq!(j["reads"]["skipped"]["unmapped"], unmapped, "{args:?}");
+        }
+        // Repeats and any order; the flag check comes before --min-mapq.
+        let args = [
+            mode,
+            &[
+                "--skip-flags",
+                "qcfail,secondary",
+                "--skip-flags",
+                "duplicate,supplementary,secondary",
+                "--min-mapq",
+                "20",
+            ],
+        ]
+        .concat();
+        assert_eq!(names(&args), ["single"], "{args:?}");
+        let j = damage_json(&input, &args);
+        assert_eq!(
+            j["filters"]["skip_flags"],
+            serde_json::json!(["secondary", "supplementary", "duplicate", "qcfail"])
+        );
+        let skipped = &j["reads"]["skipped"];
+        assert_eq!(skipped["skip_flags"], 5, "{skipped}");
+        assert_eq!(skipped["min_mapq"], 0, "{skipped}");
+        assert_eq!(skipped["unmapped"], 2, "{skipped}");
+        assert_eq!(j["reads"]["scored"], 1);
+        assert_eq!(
+            j["reads"]["flags"]["secondary"], 4,
+            "input flags still counted"
+        );
+        // filter writes no skipped read.
+        let out = dir.join("kept.sam");
+        let o = run(&[
+            &["filter", "--quiet", "-t", "0"][..],
+            &args,
+            &[s(&input), "-o", s(&out)],
+        ]
+        .concat());
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(records_of(&out), [records[0].clone()]);
+    }
+    // The stderr summary names the reason.
+    let o = run(&[
+        "damage",
+        "--skip-flags",
+        "duplicate",
+        s(&input),
+        "-o",
+        s(&dir.join("d.json")),
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("skipped   unmapped 2 · skip_flags 1"),
+        "{}",
+        stderr(&o)
+    );
+    // Unknown names, and an empty list, are usage errors.
+    for bad in ["unmapped", "secondary,paired", ""] {
+        let o = run(&["damage", "--skip-flags", bad, s(&input)]);
+        assert_eq!(o.status.code(), Some(2), "{bad:?}: {}", stderr(&o));
+        assert!(o.stdout.is_empty(), "{bad:?}");
+    }
 }
 
 /// §4.1 length: a 1-bp read is scored by default (PMDtools drops it: docs/design.md §5), and a
@@ -1212,7 +1349,7 @@ fn compat_drops_one_base_reads_like_pmdtools() {
     let j = damage_json(&input, &["--pmdtools-compat"]);
     assert_eq!(j["reads"]["skipped"]["too_short"], 5);
     assert_eq!(j["reads"]["scored"], 3);
-    assert_eq!(j["format_version"], 4);
+    assert_eq!(j["format_version"], 5);
     // They are not written by filter either, at any threshold.
     let out = dir.join("kept.sam");
     let o = run(&[
