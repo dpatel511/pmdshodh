@@ -107,7 +107,7 @@ fuzz_target!(|data: &[u8]| {
                     min_baseq: 0,
                     pmdtools_compat,
                 };
-                check(process(record, &settings, &filters, window, None));
+                check(process(record, &settings, &filters, window, None, None));
             }
         }
     }

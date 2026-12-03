@@ -8,6 +8,7 @@
 pub mod bgzf;
 pub mod cram;
 pub mod damage;
+pub mod mode_check;
 pub mod model;
 pub mod reads;
 pub mod reference;

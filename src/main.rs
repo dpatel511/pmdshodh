@@ -7,7 +7,8 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use noodles_util::alignment;
 
 use noodles::sam::alignment::Record as _;
-use pmdshodh::damage::DamageCounts;
+use pmdshodh::damage::{DamageCounts, PatternCounts};
+use pmdshodh::mode_check::ModeCheck;
 use pmdshodh::model::Params;
 use pmdshodh::reads::{Outcome, ReadFilters, SkipReason, process, process_bam};
 use pmdshodh::reference::Reference;
@@ -780,9 +781,13 @@ fn scan(
 /// Batches scored on the pool while the serial thread consumes an older one (several threads).
 const SCORED_AHEAD: usize = 2;
 
-/// Outcomes and damage counts (if counted) of one batch, in input order, one entry per scoring
-/// chunk.
-type Scored = Vec<(Vec<Result<Outcome, String>>, Option<DamageCounts>)>;
+/// Outcomes, damage counts (if counted) and pattern counts of one batch, in input order, one entry
+/// per scoring chunk.
+type Scored = Vec<(
+    Vec<Result<Outcome, String>>,
+    Option<DamageCounts>,
+    PatternCounts,
+)>;
 
 /// Records read together, and with `-r` each mapped record's reference window.
 struct Batch {
@@ -1060,20 +1065,21 @@ fn score_batch(
         .enumerate()
         .map(|(c, records)| {
             let mut damage = range.map(DamageCounts::new);
+            // Counted in every run, for the mode check (src/mode_check.rs).
+            let mut pattern = PatternCounts::default();
             let outcomes = records
                 .iter()
                 .enumerate()
                 .map(|(k, r)| {
                     let window = batch.window(c * chunk + k);
+                    let (d, p) = (damage.as_mut(), Some(&mut pattern));
                     match r {
-                        AlignmentRecord::Bam(b) => {
-                            process_bam(b, settings, filters, window, damage.as_mut())
-                        }
-                        _ => process(r, settings, filters, window, damage.as_mut()),
+                        AlignmentRecord::Bam(b) => process_bam(b, settings, filters, window, d, p),
+                        _ => process(r, settings, filters, window, d, p),
                     }
                 })
                 .collect();
-            (outcomes, damage)
+            (outcomes, damage, pattern)
         })
         .collect()
 }
@@ -1087,7 +1093,7 @@ fn consume_batch(
     summary: &mut Summary,
     on_scored: &mut impl FnMut(&AlignmentRecord, &ReadScore) -> Result<Option<bool>, Failure>,
 ) -> Result<(), Failure> {
-    let outcomes = parts.iter().flat_map(|(o, _)| o.iter());
+    let outcomes = parts.iter().flat_map(|(o, _, _)| o.iter());
     for (k, (record, outcome)) in batch.iter().zip(outcomes).enumerate() {
         let flags = record.flags().map_err(|e| {
             Failure::Input(format!(
@@ -1109,8 +1115,11 @@ fn consume_batch(
             }
         }
     }
-    for damage in parts.iter().filter_map(|(_, d)| d.as_ref()) {
-        summary.damage.merge(damage);
+    for (_, damage, pattern) in parts {
+        if let Some(damage) = damage {
+            summary.damage.merge(damage);
+        }
+        summary.pattern.merge(pattern);
     }
     Ok(())
 }
@@ -1257,6 +1266,12 @@ impl Finish<'_> {
                     count(&first["n"]),
                 )
             }),
+            mode_notes: ModeCheck::new(
+                &summary.pattern,
+                self.settings.library,
+                self.settings.treatment,
+            )
+            .notes(),
             md_disagreeing: summary.md_disagreeing(),
             paired: count(&r["flags"]["paired"]),
             missing_sequences: self.missing_sequences,

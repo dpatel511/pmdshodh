@@ -2142,6 +2142,144 @@ fn summary_notes_paired_mates_and_an_empty_filter_result() {
     assert!(!e.contains("no read"), "{e}");
 }
 
+/// Forward reads of 40 bases from random reference, with single-stranded damage: C→T at both
+/// ends, falling by half per base (30% at the terminal base), and no G→A. MD tags, no `-r`.
+fn single_stranded_sam(path: &Path, reads: usize) {
+    let mut x: u64 = 0x9E3779B97F4A7C15;
+    let mut rand = |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    let n = 40;
+    let mut sam = String::from(
+        "@HD	VN:1.6
+@SQ	SN:c	LN:100000
+",
+    );
+    for r in 1..=reads {
+        let reference: Vec<u8> = (0..n).map(|_| b"ACGT"[rand(4) as usize]).collect();
+        let mut read = reference.clone();
+        for (i, b) in read.iter_mut().enumerate() {
+            let from_end = i.min(n - 1 - i) as i32;
+            if *b == b'C' && (rand(1_000) as f64) < 300.0 * 0.5f64.powi(from_end) {
+                *b = b'T';
+            }
+        }
+        let (mut md, mut run) = (String::new(), 0);
+        for (rb, b) in reference.iter().zip(&read) {
+            if rb == b {
+                run += 1;
+            } else {
+                md += &format!("{run}{}", *rb as char);
+                run = 0;
+            }
+        }
+        md += &run.to_string();
+        sam += &format!(
+            "r{r}	0	c	{}	37	{n}M	*	0	0	{}	{}	MD:Z:{md}
+",
+            r % 90_000 + 1,
+            String::from_utf8(read).unwrap(),
+            "I".repeat(n)
+        );
+    }
+    fs::write(path, sam).unwrap();
+}
+
+/// The damage pattern is compared with --library and --treatment after every run (milestone 16,
+/// #96). Single-stranded reads scored as ds get a note on stderr and `agrees: false`, with or
+/// without --summary, in every subcommand; scored as ss they get neither. The result does not
+/// depend on the thread count, and --quiet prints nothing.
+#[test]
+fn damage_pattern_that_disagrees_with_the_library_is_noted() {
+    let dir = tmp_dir("mode_check");
+    let sam = dir.join("ss.sam");
+    // More than one batch of 10,000 reads.
+    single_stranded_sam(&sam, 12_000);
+    let note = "as single-stranded libraries do; the reads were scored as --library ds";
+    let js = dir.join("ds.json");
+    let o = run(&[
+        "filter",
+        "-t",
+        "3",
+        "--library",
+        "ds",
+        "--summary",
+        s(&js),
+        s(&sam),
+        "-o",
+        s(&dir.join("ds.bam")),
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let e = stderr(&o);
+    assert!(e.contains("note      the 3′ ends show C→T ("), "{e}");
+    assert!(e.contains(note), "{e}");
+    assert!(!e.contains("--treatment"), "{e}");
+    let j: serde_json::Value = serde_json::from_str(&fs::read_to_string(&js).unwrap()).unwrap();
+    assert_eq!(j["format_version"], 5);
+    let m = &j["mode_check"];
+    assert_eq!(m["library"]["pattern"], "ss", "{m}");
+    assert_eq!(m["library"]["agrees"], false, "{m}");
+    assert!(
+        m["library"]["three_prime_c_to_t"].as_f64().unwrap() > 0.25,
+        "{m}"
+    );
+    assert_eq!(m["library"]["three_prime_g_to_a"], 0.0, "{m}");
+    assert!(m["library"]["c_sites"].as_u64().unwrap() >= 500, "{m}");
+    assert_eq!(m["treatment"]["pattern"], "none", "{m}");
+    assert_eq!(m["treatment"]["agrees"], true, "{m}");
+
+    // Scored as ss: no note, and the same pattern.
+    let js = dir.join("ss.json");
+    let o = run(&[
+        "score",
+        "--library",
+        "ss",
+        "--summary",
+        s(&js),
+        s(&sam),
+        "-o",
+        s(&dir.join("ss.tsv")),
+    ]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let e = stderr(&o);
+    assert!(!e.contains("--library") && !e.contains("3′ ends"), "{e}");
+    let j: serde_json::Value = serde_json::from_str(&fs::read_to_string(&js).unwrap()).unwrap();
+    assert_eq!(j["mode_check"]["library"]["pattern"], "ss");
+    assert_eq!(j["mode_check"]["library"]["agrees"], true);
+    assert_eq!(
+        j["mode_check"]["treatment"], m["treatment"],
+        "the pattern does not depend on the mode"
+    );
+
+    // Without --summary the counters are still counted.
+    for (cmd, out) in [
+        (&["filter", "-t", "3"][..], "plain.bam"),
+        (&["score"], "plain.tsv"),
+    ] {
+        let out = dir.join(out);
+        let o = run(&[cmd, &["--library", "ds", s(&sam), "-o", s(&out)]].concat());
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert!(stderr(&o).contains(note), "{cmd:?}: {}", stderr(&o));
+        let o = run(&[cmd, &["--quiet", "--library", "ds", s(&sam), "-o", s(&out)]].concat());
+        assert!(o.status.success() && o.stderr.is_empty(), "{}", stderr(&o));
+    }
+
+    let damage = |threads: &str| {
+        let o = run(&["damage", "--library", "ds", "-@", threads, s(&sam)]);
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        assert!(stderr(&o).contains(note), "{}", stderr(&o));
+        let mut j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        j.as_object_mut().unwrap().remove("command");
+        j
+    };
+    let one = damage("1");
+    assert_eq!(one["mode_check"], *m);
+    assert_eq!(one, damage("4"), "-@ 4 differs from -@ 1");
+}
+
 /// `score | head` printed "cannot write output: Broken pipe" and exited 1. Like samtools (killed
 /// by SIGPIPE), pmdshodh now stops quietly with status 141.
 #[cfg(unix)]

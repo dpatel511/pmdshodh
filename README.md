@@ -120,6 +120,8 @@ PMDtools option names are accepted as aliases (second column).
 | `--library ds\|ss` | `--ss` | `ds` | Double- or single-stranded library. Never inferred from the data. |
 | `--treatment none\|half\|full` | `--UDGminus`, `--UDGhalf`, `--UDGplus` / `--CpG` | `none` | `half`: CpG sites plus the terminal base; `full`: CpG sites only. |
 
+After every run, the damage pattern is compared with these two options, and when it disagrees with them the summary on stderr has a note (and the JSON run summary `mode_check`); scores are not changed.
+
 ### Read and base selection
 
 | Option | PMDtools | Default | Description |
@@ -172,7 +174,7 @@ The defaults are close to the best any damage curve can do on double-stranded li
 
 ### JSON run summary
 
-One file per run, versioned with `format_version` (currently `5`, which adds `filters.skip_flags` and the skip reason `skip_flags`):
+One file per run, versioned with `format_version` (currently `5`, which adds `filters.skip_flags`, the skip reason `skip_flags` and `mode_check`):
 
 | Section | Contents |
 |---|---|
@@ -182,6 +184,7 @@ One file per run, versioned with `format_version` (currently `5`, which adds `fi
 | `reads` | Input, scored, kept and removed counts; skipped reads by reason; flag counts (duplicate, secondary, supplementary, …) |
 | `score_histogram`, `length_histogram` | Score distribution (0.5-wide bins from −20 to 40), read lengths |
 | `damage` | Counts of read bases A/C/G/T at reference C and G, by position from each molecule end; first-base C→T rate with standard error |
+| `mode_check` | The damage pattern against `--library` and `--treatment`. `library`: 3′ terminal C→T and G→A, in all contexts and at CpG sites. `treatment`: 5′ C→T outside CpG sites at the first and second base and in the background (bases 21–25), and at CpG sites at the first base. Each has a `pattern` (`ss` or `ds`; `none`, `half` or `full`) and whether it `agrees` with the mode; both are null without a clear call, for example with fewer than 500 sites or in modern DNA. These counts use every site and the reference's CpG context, so they are the same in every mode, and are counted in every run. |
 
 ### HTML damage report (`report`)
 

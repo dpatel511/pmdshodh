@@ -1508,6 +1508,10 @@ mod tests {
             page(&v5).replace("format version 5", "format version 4")
         );
         assert!(!page(&v5).contains("skipped flags"));
+        // `mode_check` (#96) is optional in version 5, and not shown.
+        let mut checked = v5.clone();
+        checked["mode_check"] = json!({"library": {"pattern": "ss", "agrees": false}});
+        assert_eq!(page(&checked), page(&v5));
         v5["filters"]["skip_flags"] = json!(["secondary", "duplicate"]);
         assert!(page(&v5).contains("no indels no, skipped flags secondary,duplicate</td>"));
         // Version 5 requires the field, with known flag names.

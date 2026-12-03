@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use noodles::sam::alignment::record::Flags;
 use serde_json::{Value, json};
 
-use crate::damage::{BASES, DamageCounts, EndCounts};
+use crate::damage::{BASES, DamageCounts, EndCounts, PatternCounts};
+use crate::mode_check::ModeCheck;
 use crate::model::NULL_BACKGROUND;
 use crate::reads::{MdCheck, ReadFilters, SkipReason};
 use crate::sites::{Library, ReadScore, Settings, Treatment};
@@ -49,6 +50,8 @@ pub struct Summary {
     md_disagree: u64,
     md_absent: u64,
     pub damage: DamageCounts,
+    /// Counted in every run, for `mode_check`.
+    pub pattern: PatternCounts,
 }
 
 impl Summary {
@@ -96,6 +99,7 @@ impl Summary {
             md_absent: 0,
             length_kept: BTreeMap::new(),
             damage: DamageCounts::new(range),
+            pattern: PatternCounts::default(),
         }
     }
 
@@ -229,6 +233,7 @@ impl Summary {
                 "three_prime": end(&self.damage.three_prime),
                 "first_position": {"c_to_t": rate, "se": se, "n": n},
             },
+            "mode_check": ModeCheck::new(&self.pattern, s.library, s.treatment).to_json(),
         })
     }
 }
