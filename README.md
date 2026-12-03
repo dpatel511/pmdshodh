@@ -140,7 +140,7 @@ PMDtools option names are accepted as aliases (second column).
 
 Each is between 0 and 1, and `--pmd-p` + `--pmd-c` (the damage rate at the read end) must be at most 1; larger values would make scores undefined (NaN).
 
-The defaults are close to the best any damage curve can do on double-stranded libraries ([damage-curve study](https://github.com/dpatel511/pmdshodh/blob/main/docs/fit-validation.md)). Untreated single-stranded libraries with high C→T inside the molecule are the exception. On one such library (UKY001.B0102 mtDNA, mixed with modern reads), `--pmd-c 0.05` kept 3–4 percentage points more ancient reads at the same removal of modern reads. That is one library: check it on your own data. Scores with a changed `--pmd-c` are not comparable with published thresholds.
+The defaults are close to the best any damage curve can do on double-stranded libraries ([damage-curve study](https://github.com/dpatel511/pmdshodh/blob/main/docs/fit-validation.md)). For untreated single-stranded libraries, `--pmd-c 0.05` helped on one of three libraries (ancient reads mixed with modern reads, at the same removal of modern reads). On UKY001.B0102 mtDNA, with about 7% C→T inside the molecule, it kept 3–4 percentage points more ancient reads. On two libraries with about 4%, it kept fewer: 1–2 points on ZKU002.A0102 mtDNA and 2–3 points on wolf library MCJ066-2 (two nuclear chromosomes). Keep the default unless a test on your own data shows a gain. Scores with a changed `--pmd-c` are not comparable with published thresholds.
 
 ### Output and performance
 
