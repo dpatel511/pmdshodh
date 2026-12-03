@@ -6,11 +6,17 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-03
+
+`-r` accepts BAMs mapped to a whole genome with a FASTA of only the sequences their reads are on, and the run summary notes unmerged paired mates and empty results. Scores, kept reads, stdout and the JSON run summary (`format_version` 4) are unchanged from 0.3.4 for inputs 0.3.4 accepted.
+
 ### Changed
 - With `-r`, header sequences that are missing from the reference are allowed, as with `samtools calmd`, so a BAM mapped to a whole genome can be scored against a FASTA with only the sequences its reads are on ([#88](https://github.com/dpatel511/pmdshodh/issues/88)). The summary on stderr counts them. A read mapped to one is an input error that names the read and the sequence. A sequence whose length differs from the reference, or a header that shares no sequence with it, is still an input error before any record is read.
 - The README's `--pmd-c 0.05` note for untreated single-stranded libraries is qualified. On two more libraries it kept fewer ancient reads: 2–3 points on wolf library MCJ066-2 (two nuclear chromosomes) and 1–2 points on ZKU002.A0102 mtDNA. On UKY001.B0102 it kept 3–4 more. So the default is kept unless a test on your own data shows a gain ([fit-validation.md](https://github.com/dpatel511/pmdshodh/blob/main/docs/fit-validation.md) §6). On both libraries, `--pmdtools-compat --library ss` equals PMDtools 0.60 `--ss` read for read: 1,438,894 and 26,753 reads.
+- The README states what default mode does to filtering ([default-vs-compat.md](https://github.com/dpatel511/pmdshodh/blob/main/docs/default-vs-compat.md)). Double-stranded libraries keep nearly the same reads as with `--pmdtools-compat`. Single-stranded libraries keep fewer reads at the same threshold but separate ancient from modern reads as well, so this is a change of scale: a PMDtools ss threshold of 3 matched about 1.6 in default mode on two mtDNA libraries.
 
 ### Added
+- The README lists `cargo install pmdshodh` (crates.io).
 - The run summary on stderr notes paired mates that were not merged into one read: each mate is scored on its own, `filter` can keep one mate without the other, and a mate's 3′ end is the end of the molecule only when the insert is no longer than the read. It also notes when the input has no reads, when no read was scored, and when `filter` kept no read. Scores, kept reads, exit status and the JSON run summary are unchanged.
 
 ## [0.3.4] - 2026-11-26
@@ -228,7 +234,8 @@ First release.
 - `score -o -` writes to stdout; it used to create a file named `-`.
 - `--pmdtools-compat` now also reproduces PMDtools 0.60 for lowercase reference bases in MD (never counted as C or G) and for reverse-strand reads whose MD contains characters PMDtools drops when reverse-complementing (e.g. lowercase `n`). Default scoring is unchanged; both are listed as departures in docs/design.md.
 
-[Unreleased]: https://github.com/dpatel511/pmdshodh/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/dpatel511/pmdshodh/compare/v0.3.5...HEAD
+[0.3.5]: https://github.com/dpatel511/pmdshodh/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/dpatel511/pmdshodh/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/dpatel511/pmdshodh/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/dpatel511/pmdshodh/compare/v0.3.1...v0.3.2
