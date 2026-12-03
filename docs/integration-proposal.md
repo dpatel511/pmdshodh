@@ -16,7 +16,7 @@ In scope:
 - the local tools needed to build and test them.
 
 Out of scope:
-- changes to pmdshodh's scores or its summary format (`format_version` 4 stays);
+- changes to pmdshodh's scores or its summary format (`format_version` 4 stays; update 2026-12-03: it is now 5, and the format will be frozen after 0.4.0, issue #102);
 - writing eager's subworkflow ourselves before eager's maintainers agree;
 - fitted damage parameters (milestone 6).
 
