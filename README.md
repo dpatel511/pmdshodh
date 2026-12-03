@@ -72,6 +72,7 @@ pmdshodh needs each read's reference bases. Either pass the reference with `-r`,
 - **With `-r ref.fa`:** the FASTA must be indexed with `samtools faidx`. Reference bases come from the FASTA, so reads need no MD tag. Any MD tags present are checked against the reference, and stale ones are counted.
 - **CRAM input** always needs `-r`, with the reference the CRAM was written against. Each reference sequence is checked against the `M5` checksum in the CRAM header when it is loaded. A different reference is therefore an input error, instead of giving wrong reads and scores without warning. samtools writes `M5`; without it, only single-reference slices are checked, against their own MD5. `REF_PATH`, `REF_CACHE` and downloads are not used.
 - **Without `-r`:** every mapped read needs an MD tag. If your aligner does not write one, add it with `samtools calmd -b input.bam reference.fa > input.md.bam`.
+- **Aligners tested without MD tags:** strobealign 0.20.0, minimap2 2.31 (`-ax sr`, without `--MD`) and bowtie2 2.5.5 (MD tags removed), single-end and paired. Scored with `-r`, every read's score, the kept reads and the damage tables equal those after `samtools calmd` (see Validation).
 
 ## Quick start
 
@@ -225,6 +226,7 @@ pmdshodh was built from the published model and black-box testing of PMDtools 0.
 | Real single-stranded library, not UDG-treated (ENA PRJEB37007, UKY001.B0102: mtDNA and 1240k capture), `--ss` | 281,906 and 14,461,790 | 8.2 × 10⁻¹⁴ ¹ |
 | Real libraries: single-stranded USER-treated (ERR7195621), ds UDG-half (ERR4589292), ds full UDG (ERR1995180), in the modes each implies plus untreated | 273,326, 755,825 and 141,943 | 4.4 × 10⁻¹⁴ ¹ |
 | Damage tables vs `pmdtools --deamination --range 30` (no UDG, UDG-half and full UDG) | 1,500 | identical at all 30 positions |
+| BAMs without MD tags scored with `-r`, against the same BAMs after `samtools calmd`: UKY001 mtDNA aligned with strobealign, minimap2 (`-ax sr`) and bowtie2 (MD removed), single-end and paired, `--library ds` and `ss`, default and compat ([audit_no_md.py](https://github.com/dpatel511/pmdshodh/blob/main/docs/benchmarks/audit_no_md.py)) | 63,933 to 194,682 per BAM | identical scores, kept reads and damage tables |
 
 ¹ With `--pmdtools-compat`. Without it, scores differ only where PMDtools has a bug (below).
 
