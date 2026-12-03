@@ -54,6 +54,8 @@ pub struct Reads {
     /// `None` unless the summary is from `filter`.
     pub kept: Option<u64>,
     pub removed_by_threshold: Option<u64>,
+    /// (T, scored reads with PMD score ≥ T), by T. `None`: not recorded (before #97).
+    pub kept_at_threshold: Option<Vec<(f64, u64)>>,
     pub no_informative_sites: u64,
     pub skipped: Vec<(String, u64)>,
     pub flags: Vec<(String, u64)>,
@@ -271,6 +273,32 @@ pub fn parse(file: &str, json: &Value) -> Result<Sample, String> {
             skip_flags = Some(("skipped flags", names.join(",")));
         }
     }
+    // `reads.kept_at_threshold` (#97) is optional: versions 1 to 4 and earlier version 5
+    // summaries lack it. It is never estimated from the histogram.
+    let kept_at_threshold = match f.get("reads.kept_at_threshold") {
+        Err(_) => None,
+        Ok(_) => {
+            let path = "reads.kept_at_threshold";
+            let mut v = f
+                .count_map(path)?
+                .into_iter()
+                .map(|(k, n)| {
+                    k.parse::<f64>()
+                        .ok()
+                        .filter(|t| t.is_finite())
+                        .map(|t| (t, n))
+                        .ok_or_else(|| {
+                            f.err(
+                                path,
+                                &format!("has a threshold that is not a number: {k:?}"),
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Some(v)
+        }
+    };
 
     Ok(Sample {
         label: String::new(),
@@ -311,6 +339,7 @@ pub fn parse(file: &str, json: &Value) -> Result<Sample, String> {
             scored: f.u64("reads.scored")?,
             kept: f.opt_u64("reads.kept")?,
             removed_by_threshold: f.opt_u64("reads.removed_by_threshold")?,
+            kept_at_threshold,
             no_informative_sites: f.u64("reads.no_informative_sites")?,
             skipped: f.count_map("reads.skipped")?,
             flags: f.count_map("reads.flags")?,
@@ -1050,6 +1079,14 @@ fn sample_section(i: usize, s: &Sample) -> String {
     if let Some(n) = r.removed_by_threshold {
         row(&mut out, "Removed by threshold", &count(n));
     }
+    // What `filter -t T` alone would keep; left out of summaries that lack the counts.
+    for (t, n) in r.kept_at_threshold.iter().flatten() {
+        row(
+            &mut out,
+            &format!("PMD score ≥ {}", num(*t)),
+            &kept_text(*n, r.scored),
+        );
+    }
     row(
         &mut out,
         "No informative sites",
@@ -1521,6 +1558,69 @@ mod tests {
         v5["filters"].as_object_mut().unwrap().remove("skip_flags");
         let e = parse("f.json", &v5).unwrap_err();
         assert!(e.contains("filters.skip_flags"), "{e}");
+    }
+
+    /// `reads.kept_at_threshold` (#97) is shown in the Reads table when present, by threshold;
+    /// without it (versions 1 to 4, earlier version 5 summaries) the page is as before.
+    #[test]
+    fn kept_at_threshold_rows_only_when_recorded() {
+        let mut v5 = summary("ds", 3);
+        v5["format_version"] = json!(5);
+        v5["filters"]["skip_flags"] = json!([]);
+        let page = |j: &Value| render(&[parse("run.json", j).unwrap()]);
+        let without = page(&v5);
+        assert!(!without.contains("PMD score ≥"));
+        let mut v4 = v5.clone();
+        v4["format_version"] = json!(4);
+        assert_eq!(
+            page(&v4),
+            without.replace("format version 5", "format version 4")
+        );
+
+        let mut with = v5.clone();
+        with["reads"]["kept_at_threshold"] = json!({"1": 7, "10": 0, "2": 5, "3": 4, "5": 2});
+        let html = page(&with);
+        let rows = [
+            "<tr><th>PMD score ≥ 1</th><td>7 of 10 scored reads (70.0%)</td></tr>",
+            "<tr><th>PMD score ≥ 2</th><td>5 of 10 scored reads (50.0%)</td></tr>",
+            "<tr><th>PMD score ≥ 3</th><td>4 of 10 scored reads (40.0%)</td></tr>",
+            "<tr><th>PMD score ≥ 5</th><td>2 of 10 scored reads (20.0%)</td></tr>",
+            "<tr><th>PMD score ≥ 10</th><td>0 of 10 scored reads (0.0%)</td></tr>",
+        ];
+        let at = |r: &str| html.find(r).unwrap_or_else(|| panic!("{r} in {html}"));
+        assert!(
+            rows.windows(2).all(|w| at(w[0]) < at(w[1])),
+            "sorted by threshold"
+        );
+        assert!(at(rows[0]) > html.find("<th>Removed by threshold</th>").unwrap());
+        // The rows are the only difference.
+        let mut stripped = html.clone();
+        for r in rows {
+            stripped = stripped.replace(&format!("{r}\n"), "");
+        }
+        assert_eq!(stripped, without);
+        // Also read from older versions when present; damage and score runs show it too.
+        with["format_version"] = json!(2);
+        with["filters"]
+            .as_object_mut()
+            .unwrap()
+            .remove("skip_flags");
+        with["subcommand"] = json!("damage");
+        assert!(page(&with).contains(rows[2]));
+
+        for bad in [
+            json!({"three": 4}),
+            json!({"3": -1}),
+            json!(null),
+            json!([4]),
+        ] {
+            with["reads"]["kept_at_threshold"] = bad;
+            let e = parse("f.json", &with).unwrap_err();
+            assert!(
+                e.contains("f.json") && e.contains("reads.kept_at_threshold"),
+                "{e}"
+            );
+        }
     }
 
     /// Audit coverage (docs/audit-0.3.md §3.1): each remaining validation error names its field.

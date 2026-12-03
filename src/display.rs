@@ -138,6 +138,8 @@ pub struct RunReport {
     pub kept: Option<u64>,
     /// Skip reasons with their counts, in the summary's order; zero counts are left out here.
     pub skipped: Vec<(&'static str, u64)>,
+    /// (T, scored reads with PMD score ≥ T): what `filter -t T` alone would keep.
+    pub at_threshold: Vec<(f64, u64)>,
     /// First-base 5′ C→T rate, its standard error, and the number of sites, if damage was counted.
     pub first_base: Option<(f64, f64, u64)>,
     /// Where the damage pattern disagrees with `--library` or `--treatment` (src/mode_check.rs).
@@ -226,6 +228,21 @@ impl RunReport {
                     grouped(self.scored)
                 )),
             );
+        }
+        if self.scored > 0 && !self.at_threshold.is_empty() {
+            let at: Vec<String> = self
+                .at_threshold
+                .iter()
+                .map(|(t, n)| {
+                    format!(
+                        "≥{} {} ({:.1}%)",
+                        bound(*t),
+                        grouped(*n),
+                        100.0 * *n as f64 / self.scored as f64
+                    )
+                })
+                .collect();
+            row("threshold", format!("{} of scored reads", at.join(" · ")));
         }
         if let Some((rate, se, n)) = self.first_base {
             row(
@@ -437,6 +454,7 @@ mod tests {
             no_sites: 0,
             kept: Some(524),
             skipped: vec![],
+            at_threshold: vec![(1.0, 1_200), (2.0, 800), (3.0, 524), (5.0, 201)],
             first_base: Some((0.398, 0.025, 372)),
             mode_notes: vec![],
             md_disagreeing: 0,
@@ -455,6 +473,7 @@ mod tests {
   input     in.bam (BAM) · reference bases from MD tags
   reads     1,500 read · 1,500 scored · 0 skipped
   kept      524 of 1,500 scored (34.9%)
+  threshold ≥1 1,200 (80.0%) · ≥2 800 (53.3%) · ≥3 524 (34.9%) · ≥5 201 (13.4%) of scored reads
   damage    5′ C→T at the first base 39.8% ± 2.5% (372 sites)
   written   out.bam
   time      0.10 s · 15,000 reads/s",
@@ -530,8 +549,13 @@ mod tests {
         );
         r.scored = 0;
         r.skipped = vec![("unmapped", 1_500)];
+        r.at_threshold = vec![(1.0, 0), (2.0, 0), (3.0, 0), (5.0, 0)];
         let text = r.render(Style::plain());
         assert!(text.contains("note      no read was scored: every read was skipped"));
+        assert!(
+            !text.contains("threshold") && !text.contains("NaN"),
+            "{text}"
+        );
         assert!(!text.contains("passed the filter"));
         r.reads = 0;
         r.skipped = vec![];

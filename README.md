@@ -174,14 +174,14 @@ The defaults are close to the best any damage curve can do on double-stranded li
 
 ### JSON run summary
 
-One file per run, versioned with `format_version` (currently `5`, which adds `filters.skip_flags`, the skip reason `skip_flags` and `mode_check`):
+One file per run, versioned with `format_version` (currently `5`, which adds `filters.skip_flags`, the skip reason `skip_flags`, `reads.kept_at_threshold` and `mode_check`):
 
 | Section | Contents |
 |---|---|
 | `tool`, `command`, `mode`, `model`, `filters` | Version, command line, library and treatment, model parameters, thresholds |
 | `input_format` | `sam`, `bam` or `cram`, detected from the file contents |
 | `reference` | The `-r` FASTA (if any); whether reference bases came from MD or the FASTA; with `-r`, how many scored reads had MD tags agreeing, disagreeing or absent (for CRAM, only MD tags stored in the file count) |
-| `reads` | Input, scored, kept and removed counts; skipped reads by reason; flag counts (duplicate, secondary, supplementary, …) |
+| `reads` | Input, scored, kept and removed counts; `kept_at_threshold`: scored reads that `filter -t T` alone would keep, for T = 1, 2, 3 and 5; skipped reads by reason; flag counts (duplicate, secondary, supplementary, …) |
 | `score_histogram`, `length_histogram` | Score distribution (0.5-wide bins from −20 to 40), read lengths |
 | `damage` | Counts of read bases A/C/G/T at reference C and G, by position from each molecule end; first-base C→T rate with standard error |
 | `mode_check` | The damage pattern against `--library` and `--treatment`. `library`: 3′ terminal C→T and G→A, in all contexts and at CpG sites. `treatment`: 5′ C→T outside CpG sites at the first and second base and in the background (bases 21–25), and at CpG sites at the first base. Each has a `pattern` (`ss` or `ds`; `none`, `half` or `full`) and whether it `agrees` with the mode; both are null without a clear call, for example with fewer than 500 sites or in modern DNA. These counts use every site and the reference's CpG context, so they are the same in every mode, and are counted in every run. |
@@ -191,7 +191,7 @@ One file per run, versioned with `format_version` (currently `5`, which adds `fi
 `pmdshodh report run.json [more.json ...] -o report.html` reads summaries written by `damage -o`, `filter --summary` or `score --summary` (`format_version` 1 to 5; fields missing from version 1 are shown as "not recorded"). The JSON stays the source of truth: the report computes rates from its counts and adds nothing new. Per sample, it shows:
 
 - the run: input, reference, command line, library, treatment, model parameters and thresholds;
-- read counts, skipped reads by reason, flag counts and, with `-r`, MD tag agreement;
+- read counts, reads with a score of at least 1, 2, 3 and 5 (when the summary has them), skipped reads by reason, flag counts and, with `-r`, MD tag agreement;
 - damage by position in percent, from position 1: 5′ C→T, and 3′ G→A for double-stranded or 3′ C→T for single-stranded libraries, with all other substitutions as a dashed baseline; and the first-base C→T rate with its standard error;
 - the PMD score histogram as a percentage of scored reads, with the thresholds marked and, for `filter`, the fraction of scored reads kept;
 - read lengths of scored reads and, for `filter`, of kept reads in a separate chart.
@@ -209,7 +209,7 @@ The file uses inline SVG, with no JavaScript, external files or network access, 
 | `2` | Invalid options or invalid input, for example a mapped read without an MD tag (the read is named in the message), or an input with no data at all |
 | `141` | The reader of stdout closed it early (for example `\| head`): pmdshodh stops without a message, as samtools does when SIGPIPE ends it |
 
-Results go to stdout only when requested (`-o -`, or `score`/`damage` without `-o`). Errors and the run summary go to stderr. The summary is a short block: input, read counts, skip reasons, reads kept, first-base damage (when counted), files written, and time. Notes flag paired mates that were not merged (each mate is scored on its own) and runs that score or keep no reads; they do not change the exit status. In a terminal, a progress line shows reads, rate and how much of the input has been read, and the summary is coloured. Set `NO_COLOR` to turn colour off. In pipes and pipeline logs there is no progress line and no colour.
+Results go to stdout only when requested (`-o -`, or `score`/`damage` without `-o`). Errors and the run summary go to stderr. The summary is a short block: input, read counts, skip reasons, reads kept, reads scoring at least 1, 2, 3 and 5, first-base damage (when counted), files written, and time. Notes flag paired mates that were not merged (each mate is scored on its own) and runs that score or keep no reads; they do not change the exit status. In a terminal, a progress line shows reads, rate and how much of the input has been read, and the summary is coloured. Set `NO_COLOR` to turn colour off. In pipes and pipeline logs there is no progress line and no colour.
 
 ## Compatibility with PMDtools
 
@@ -251,6 +251,7 @@ pmdshodh corrects these PMDtools behaviours by default. `--pmdtools-compat` repr
 **What this does to filtering** ([details](https://github.com/dpatel511/pmdshodh/blob/main/docs/default-vs-compat.md)):
 - **Double-stranded libraries:** default and `--pmdtools-compat` kept nearly the same reads in 78 audit runs, so thresholds carry over. One UDG-half library kept up to 4.4% fewer reads at threshold 3 in default mode.
 - **Single-stranded libraries:** scored as untreated, default mode kept 11–28% fewer reads than compat at threshold 3 and 47–88% fewer at threshold 5; with UDG-half or full scoring, over 90% fewer at threshold 5. It separated ancient from modern reads as well as compat did (within about 1 percentage point, at equal removal of modern reads), so this is a change of scale. On two mtDNA libraries, a PMDtools ss threshold of 3 matched about 1.6 in default mode, and 5 matched about 2.8. To use thresholds tuned on PMDtools ss scores, add `--pmdtools-compat`.
+- **Choosing a threshold:** after every `filter`, `score` and `damage` run, the summary on stderr and the JSON run summary give how many scored reads `filter -t` would keep at 1, 2, 3 and 5.
 
 ### Differences that prevent crashes or data loss
 

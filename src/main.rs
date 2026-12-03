@@ -1259,6 +1259,7 @@ impl Finish<'_> {
                 .filter(|(_, n)| **n > 0)
                 .map(|(reason, n)| (reason.name(), *n))
                 .collect(),
+            at_threshold: summary.kept_at_threshold(),
             first_base: (count(&first["n"]) > 0).then(|| {
                 (
                     first["c_to_t"].as_f64().unwrap_or(0.0),
