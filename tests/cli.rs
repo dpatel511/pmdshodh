@@ -156,6 +156,17 @@ fn stdout_carries_only_the_bam_and_the_summary_goes_to_stderr() {
     assert_eq!(&o.stdout[..2], &[0x1f, 0x8b], "BGZF/gzip magic on stdout");
     let stderr = String::from_utf8(o.stderr).unwrap();
     assert!(stderr.contains("1,500 read") && stderr.contains("524 of 1,500 scored"));
+    // Reads kept at other thresholds (#97); at 3, the same count as the filter's.
+    let row = stderr
+        .lines()
+        .find(|l| l.starts_with("  threshold ≥1 "))
+        .unwrap_or_else(|| panic!("no threshold row in {stderr}"));
+    assert!(
+        row.contains(" · ≥2 ")
+            && row.contains(" · ≥3 524 (34.9%) · ≥5 ")
+            && row.ends_with("%) of scored reads"),
+        "{row}"
+    );
     // The summary block names the output; stdout is not a terminal, so no progress line or colour.
     assert!(stderr.contains("written   standard output"), "{stderr}");
     assert!(
@@ -418,6 +429,68 @@ fn filter_summary_counts_kept_and_removed() {
     assert_eq!(j["filters"]["threshold"], 3.0);
 }
 
+/// #97: `reads.kept_at_threshold[T]` in any run's summary is the number of reads `filter -t T`
+/// keeps, in each mode.
+#[test]
+fn kept_at_threshold_equals_what_filter_keeps() {
+    let dir = tmp_dir("kept_at_threshold");
+    let input = data("reads_random.sam");
+    let input = input.to_str().unwrap();
+    let read_json = |p: &Path| -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap()
+    };
+    let (tsv, js, bam) = (dir.join("s.tsv"), dir.join("s.json"), dir.join("kept.bam"));
+    let modes: [&[&str]; 4] = [
+        &[],
+        &["--pmdtools-compat"],
+        &["--library", "ss"],
+        &["--library", "ss", "--pmdtools-compat"],
+    ];
+    for mode in modes {
+        let mut args = vec!["score", "--quiet"];
+        args.extend_from_slice(mode);
+        args.extend([
+            "--summary",
+            js.to_str().unwrap(),
+            "-o",
+            tsv.to_str().unwrap(),
+            input,
+        ]);
+        let o = run(&args);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let at = read_json(&js)["reads"]["kept_at_threshold"].clone();
+        assert_eq!(at.as_object().unwrap().len(), 4, "{mode:?}: {at}");
+        let counts = ["1", "2", "3", "5"].map(|t| at[t].as_u64().unwrap());
+        // Not vacuous: reads at every threshold, fewer at higher ones.
+        assert!(
+            counts[3] > 0 && counts.windows(2).all(|w| w[0] > w[1]),
+            "{mode:?}: {counts:?}"
+        );
+        assert_eq!(
+            damage_json(mode)["reads"]["kept_at_threshold"],
+            at,
+            "{mode:?}"
+        );
+        for t in ["1", "2", "3", "5"] {
+            let mut args = vec!["filter", "--quiet", "-t", t];
+            args.extend_from_slice(mode);
+            args.extend([
+                "--summary",
+                js.to_str().unwrap(),
+                input,
+                "-o",
+                bam.to_str().unwrap(),
+            ]);
+            let o = run(&args);
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            let f = read_json(&js);
+            assert_eq!(f["reads"]["kept"], at[t], "{mode:?} -t {t}");
+            assert_eq!(read_records(&bam).1.len() as u64, at[t].as_u64().unwrap());
+            assert_eq!(f["reads"]["kept_at_threshold"], at, "{mode:?} -t {t}");
+        }
+    }
+}
+
 #[test]
 fn damage_max_reads_stops_early_with_status_0() {
     let j = damage_json(&["-n", "100"]);
@@ -467,6 +540,9 @@ fn output_is_identical_for_any_thread_count() {
     }
     let (a, b) = (&outputs[0], &outputs[1]);
     assert_eq!(a.1["reads"]["input"], 25_500);
+    // Includes `reads.kept_at_threshold` (#97), counted in input order like every other count.
+    assert_eq!(a.1["reads"]["kept_at_threshold"]["3"], a.1["reads"]["kept"]);
+    assert!(a.1["reads"]["kept_at_threshold"]["5"].as_u64().unwrap() > 0);
     assert_eq!(a.1, b.1, "summary differs between 1 and 4 threads");
     assert!(a.2 == b.2, "score table differs between 1 and 4 threads");
     // The BAM bytes differ only because @PG CL records the command line (-@ 1 vs -@ 4).

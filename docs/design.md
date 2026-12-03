@@ -147,7 +147,7 @@ Default = PMDtools behaviour, except where marked. Every departure gets a regres
 
 ## 6. Summary JSON (`format_version: 1`)
 
-This section shows version 1. Version 2 adds `input_format` and a `reference` section (§11, item 9). Version 3 adds the skip reason `no_reference_bases` (`--pmdtools-compat` only; blackbox.md 1.6e). Version 4 adds the skip reason `too_short` (`--pmdtools-compat` only; blackbox.md 1.6g). Version 5 adds `--skip-flags` (D2): `filters.skip_flags` and the skip reason `skip_flags`; it also adds `mode_check`, the damage pattern compared with `--library` and `--treatment` (#96, `src/mode_check.rs`). Versions 1 to 4 have none of these, although the example below shows the first two (the skip reason under its planned name, `flags`).
+This section shows version 1. Version 2 adds `input_format` and a `reference` section (§11, item 9). Version 3 adds the skip reason `no_reference_bases` (`--pmdtools-compat` only; blackbox.md 1.6e). Version 4 adds the skip reason `too_short` (`--pmdtools-compat` only; blackbox.md 1.6g). Version 5 adds `--skip-flags` (D2): `filters.skip_flags` and the skip reason `skip_flags`; it also adds `mode_check`, the damage pattern compared with `--library` and `--treatment` (#96, `src/mode_check.rs`), and `reads.kept_at_threshold`, the scored reads with score ≥ T for T = 1, 2, 3 and 5, counted exactly rather than from the histogram (#97). Versions 1 to 4 have none of these, although the example below shows the first two (the skip reason under its planned name, `flags`).
 
 One file per run. No timestamps, so it is identical for identical inputs and options, whatever the thread count.
 

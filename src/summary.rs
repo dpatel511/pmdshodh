@@ -16,6 +16,9 @@ pub const FORMAT_VERSION: u32 = 5;
 const HIST_MIN: f64 = -20.0;
 const HIST_MAX: f64 = 40.0;
 const HIST_BIN: f64 = 0.5;
+/// Thresholds at which the summary counts the scored reads that `filter -t T` alone would keep
+/// (`pmds >= T`, as in `filter`), to help choose a threshold (#97).
+pub const KEPT_THRESHOLDS: [f64; 4] = [1.0, 2.0, 3.0, 5.0];
 
 /// Facts about the run that are not counts.
 pub struct RunInfo<'a> {
@@ -38,6 +41,9 @@ pub struct Summary {
     kept: u64,
     removed_by_threshold: u64,
     no_informative_sites: u64,
+    /// Scored reads with `pmds >= T`, for each T in `KEPT_THRESHOLDS`. Counted exactly: a
+    /// histogram bin can hold scores just below a threshold.
+    kept_at_threshold: [u64; KEPT_THRESHOLDS.len()],
     skipped: [u64; SkipReason::ALL.len()],
     flags: BTreeMap<&'static str, u64>,
     histogram: Vec<u64>,
@@ -78,6 +84,7 @@ impl Summary {
             kept: 0,
             removed_by_threshold: 0,
             no_informative_sites: 0,
+            kept_at_threshold: [0; KEPT_THRESHOLDS.len()],
             skipped: [0; SkipReason::ALL.len()],
             flags: [
                 "secondary",
@@ -130,6 +137,12 @@ impl Summary {
         if score.n_sites == 0 {
             self.no_informative_sites += 1;
         }
+        // The comparison `filter -t` makes; NaN never counts.
+        for (n, t) in self.kept_at_threshold.iter_mut().zip(KEPT_THRESHOLDS) {
+            if score.pmds >= t {
+                *n += 1;
+            }
+        }
         if score.pmds < HIST_MIN {
             self.underflow += 1;
         } else if score.pmds >= HIST_MAX {
@@ -152,6 +165,14 @@ impl Summary {
 
     pub fn skipped(&self) -> &[u64] {
         &self.skipped
+    }
+
+    /// (T, scored reads with `pmds >= T`) for each T in `KEPT_THRESHOLDS`.
+    pub fn kept_at_threshold(&self) -> Vec<(f64, u64)> {
+        KEPT_THRESHOLDS
+            .into_iter()
+            .zip(self.kept_at_threshold)
+            .collect()
     }
 
     pub fn to_json(&self, info: &RunInfo) -> Value {
@@ -210,6 +231,7 @@ impl Summary {
                 "kept": if filtering { json!(self.kept) } else { Value::Null },
                 "removed_by_threshold": if filtering { json!(self.removed_by_threshold) } else { Value::Null },
                 "no_informative_sites": self.no_informative_sites,
+                "kept_at_threshold": self.kept_at_threshold().iter().map(|(t, n)| (t.to_string(), json!(n))).collect::<serde_json::Map<_, _>>(),
                 "skipped": SkipReason::ALL.iter().map(|r| (r.name().to_string(), json!(self.skipped[*r as usize]))).collect::<serde_json::Map<_, _>>(),
                 "flags": self.flags,
             },
@@ -279,6 +301,74 @@ mod tests {
         assert_eq!(s.histogram[39], 1); // -0.25 in [-0.5, 0)
         assert_eq!(s.histogram[40], 2); // 0.0 and 0.49 in [0, 0.5)
         assert_eq!(s.histogram[119], 1); // 39.99
+    }
+
+    /// Kept-at-threshold counts for one score, in `KEPT_THRESHOLDS` order, and its histogram bin.
+    fn kept_at(pmds: f64) -> ([u64; 4], Option<usize>) {
+        let mut s = Summary::new(5);
+        s.add_scored(&ReadScore { pmds, n_sites: 1 }, 30, None);
+        let counts = s
+            .kept_at_threshold()
+            .iter()
+            .map(|(_, n)| *n)
+            .collect::<Vec<_>>();
+        (
+            counts.try_into().unwrap(),
+            s.histogram.iter().position(|&n| n > 0),
+        )
+    }
+
+    #[test]
+    fn kept_at_threshold_counts_exactly_what_filter_keeps() {
+        assert_eq!(kept_at(3.0).0, [1, 1, 1, 0]);
+        assert_eq!(kept_at(1.0).0, [1, 0, 0, 0]);
+        assert_eq!(kept_at(5.0).0, [1, 1, 1, 1]);
+        // Just below 3: not kept by `-t 3`, although the histogram puts it in the bin [3, 3.5).
+        for below in [3.0 - f64::EPSILON * 4.0, 3.0f64.next_down()] {
+            assert!(below < 3.0);
+            assert_eq!(kept_at(below), ([1, 1, 0, 0], Some(46)), "{below:e}");
+        }
+        assert_eq!(kept_at(3.0).1, Some(46));
+        // NaN fails `>=`, as in `filter`; no informative sites (score 0) and negative scores
+        // count nowhere; huge scores everywhere.
+        for (pmds, want) in [
+            (f64::NAN, [0, 0, 0, 0]),
+            (0.0, [0, 0, 0, 0]),
+            (-0.0, [0, 0, 0, 0]),
+            (0.999_999, [0, 0, 0, 0]),
+            (-1e300, [0, 0, 0, 0]),
+            (f64::NEG_INFINITY, [0, 0, 0, 0]),
+            (1e300, [1, 1, 1, 1]),
+            (f64::INFINITY, [1, 1, 1, 1]),
+        ] {
+            assert_eq!(kept_at(pmds).0, want, "{pmds}");
+        }
+    }
+
+    #[test]
+    fn kept_at_threshold_is_in_every_summary_keyed_by_threshold() {
+        let mut s = Summary::new(5);
+        for pmds in [-2.0, 0.0, 1.5, 2.0, 2.5, 3.0, 4.9, 7.0] {
+            s.add_scored(&ReadScore { pmds, n_sites: 1 }, 30, None);
+        }
+        for subcommand in ["score", "filter", "damage"] {
+            let info = RunInfo {
+                subcommand,
+                command: String::new(),
+                input: String::new(),
+                input_format: "sam",
+                settings: settings(),
+                filters: ReadFilters::default(),
+                threshold: None,
+                upper_threshold: None,
+                reference: None,
+            };
+            assert_eq!(
+                s.to_json(&info)["reads"]["kept_at_threshold"],
+                json!({"1": 6, "2": 5, "3": 3, "5": 1}),
+                "{subcommand}"
+            );
+        }
     }
 
     #[test]
