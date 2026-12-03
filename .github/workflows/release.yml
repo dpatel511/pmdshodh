@@ -1,17 +1,17 @@
 name: Release
 
 # A version tag (e.g. v0.1.0) builds every binary, creates a *draft* GitHub Release (a person
-# reviews and publishes it) and publishes wheels to PyPI with trusted publishing (no token stored;
-# the PyPI publisher is registered for this file, release.yml). "Run workflow" with a tag builds
-# and publishes only that tag's PyPI wheels, using the packaging files from the branch the workflow
-# runs on. Pull requests that touch release packaging build and check everything without publishing.
+# reviews and publishes it), and publishes wheels to PyPI and the crate to crates.io with trusted
+# publishing (no token stored; both publishers are registered for this file, release.yml). "Run
+# workflow" with a tag builds and publishes only that tag's PyPI wheels, using the packaging files
+# from the branch the workflow runs on, and publishes that tag's crate. Pull requests that touch release packaging build and check everything without publishing.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag whose wheels to build and publish to PyPI, e.g. v0.1.0"
+        description: "Tag whose wheels and crate to publish to PyPI and crates.io, e.g. v0.1.0"
         required: true
   pull_request:
     paths: [".github/workflows/release.yml", "pyproject.toml", "Cargo.toml", "Cargo.lock"]
@@ -309,3 +309,32 @@ jobs:
             esac
           done
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  # crates.io with trusted publishing (no token stored): the crate's publisher on crates.io is
+  # registered for this file, release.yml, and the crates-io environment. A manual run publishes the
+  # given tag; its PyPI job fails if that version is already on PyPI, and this job does not depend on it.
+  publish-crates:
+    if: github.event_name != 'pull_request'
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_REF }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the version matches the tag
+        run: |
+          set -euo pipefail
+          version=${SOURCE_REF#refs/tags/}
+          version=${version#v}
+          crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          test "$crate" = "$version" || { echo "::error::Cargo.toml has $crate, the tag is $version"; exit 1; }
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
