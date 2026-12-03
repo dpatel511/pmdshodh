@@ -6,6 +6,10 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+### Added
+- `--skip-flags LIST` for `filter`, `score` and `damage` skips mapped reads with any of the listed SAM flags: `secondary`, `supplementary`, `duplicate`, `qcfail` (comma-separated; [#94](https://github.com/dpatel511/pmdshodh/issues/94)). It also applies with `--pmdtools-compat`, which then no longer scores a placed unmapped read with a listed flag. Skipped reads are counted under a new skip reason, `skip_flags`; an unmapped read still counts as `unmapped`. The default is unchanged: without the option every read is scored as before, and scores and kept reads are the same.
+- JSON run summary `format_version` 5 (was 4): `filters.skip_flags` lists the flags given (empty without the option), and `reads.skipped` has the new reason `skip_flags`. Other fields are unchanged. `report` reads versions 1 to 5 and lists skipped flags with the read filters when set.
+
 ## [0.3.5] - 2026-12-03
 
 `-r` accepts BAMs mapped to a whole genome with a FASTA of only the sequences their reads are on, and the run summary notes unmerged paired mates and empty results. Scores, kept reads, stdout and the JSON run summary (`format_version` 4) are unchanged from 0.3.4 for inputs 0.3.4 accepted.

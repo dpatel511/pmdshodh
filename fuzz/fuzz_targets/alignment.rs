@@ -44,6 +44,7 @@ fuzz_target!(|data: &[u8]| {
         min_mapq: if mode & 32 == 0 { 0 } else { 30 },
         no_clips: mode & 64 != 0,
         no_indels: mode & 128 != 0,
+        skip_flags: 0,
     };
     let text = [HEADER, body].concat();
     let mut reader = sam::io::Reader::new(BufReader::new(&text[..]));

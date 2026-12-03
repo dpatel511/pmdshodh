@@ -6,6 +6,8 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
+use crate::reads::SKIP_FLAGS;
+
 /// A run summary read for the report. Counts are as in the JSON (summary.rs); rates are computed here.
 #[derive(Debug, Clone)]
 pub struct Sample {
@@ -182,13 +184,13 @@ impl<'a> Fields<'a> {
     }
 }
 
-/// Read one summary (`format_version` 1 or 2). `file` names it in errors, which also name the field.
+/// Read one summary (`format_version` 1 to 5). `file` names it in errors, which also name the field.
 pub fn parse(file: &str, json: &Value) -> Result<Sample, String> {
     let f = Fields { file, root: json };
     let version = f.u64("format_version")?;
-    if !(1..=4).contains(&version) {
+    if !(1..=5).contains(&version) {
         return Err(format!(
-            "{file}: format_version {version} is not supported (this pmdshodh reads versions 1 to 4)"
+            "{file}: format_version {version} is not supported (this pmdshodh reads versions 1 to 5)"
         ));
     }
     if f.str("tool.name")? != "pmdshodh" {
@@ -248,6 +250,27 @@ pub fn parse(file: &str, json: &Value) -> Result<Sample, String> {
         return Err(f.err("score_histogram.counts", "is empty"));
     }
     let min = f.f64("score_histogram.min")?;
+    // Version 5 adds `filters.skip_flags`. It is shown only when set, so a run without
+    // `--skip-flags` reports as before.
+    let mut skip_flags = None;
+    if version >= 5 || f.get("filters.skip_flags").is_ok() {
+        let path = "filters.skip_flags";
+        let not = || f.err(path, "is not a list of flag names");
+        let names = f
+            .get(path)?
+            .as_array()
+            .ok_or_else(not)?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .filter(|n| SKIP_FLAGS.iter().any(|(k, _)| k == n))
+                    .ok_or_else(not)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if !names.is_empty() {
+            skip_flags = Some(("skipped flags", names.join(",")));
+        }
+    }
 
     Ok(Sample {
         label: String::new(),
@@ -279,7 +302,10 @@ pub fn parse(file: &str, json: &Value) -> Result<Sample, String> {
             ),
             ("no soft clips", yes_no(f.bool("filters.no_clips")?)),
             ("no indels", yes_no(f.bool("filters.no_indels")?)),
-        ],
+        ]
+        .into_iter()
+        .chain(skip_flags)
+        .collect(),
         reads: Reads {
             input: f.u64("reads.input")?,
             scored: f.u64("reads.scored")?,
@@ -1467,6 +1493,32 @@ mod tests {
         assert!(e.contains("new.json") && e.contains("reference"), "{e}");
     }
 
+    /// Version 5 adds `filters.skip_flags`, shown with the read filters only when set; an empty
+    /// list gives the same page as a version 4 summary without the field.
+    #[test]
+    fn version_5_shows_skip_flags_only_when_set() {
+        let mut v4 = summary("ds", 3);
+        v4["format_version"] = json!(4);
+        let mut v5 = v4.clone();
+        v5["format_version"] = json!(5);
+        v5["filters"]["skip_flags"] = json!([]);
+        let page = |j: &Value| render(&[parse("run.json", j).unwrap()]);
+        assert_eq!(
+            page(&v4),
+            page(&v5).replace("format version 5", "format version 4")
+        );
+        assert!(!page(&v5).contains("skipped flags"));
+        v5["filters"]["skip_flags"] = json!(["secondary", "duplicate"]);
+        assert!(page(&v5).contains("no indels no, skipped flags secondary,duplicate</td>"));
+        // Version 5 requires the field, with known flag names.
+        v5["filters"]["skip_flags"] = json!(["unmapped"]);
+        let e = parse("f.json", &v5).unwrap_err();
+        assert!(e.contains("filters.skip_flags"), "{e}");
+        v5["filters"].as_object_mut().unwrap().remove("skip_flags");
+        let e = parse("f.json", &v5).unwrap_err();
+        assert!(e.contains("filters.skip_flags"), "{e}");
+    }
+
     /// Audit coverage (docs/audit-0.3.md §3.1): each remaining validation error names its field.
     #[test]
     fn more_invalid_fields_are_named() {
@@ -1498,10 +1550,10 @@ mod tests {
     #[test]
     fn bad_summaries_name_the_file_and_field() {
         let mut j = summary("ds", 3);
-        j["format_version"] = json!(5);
+        j["format_version"] = json!(6);
         let e = parse("f.json", &j).unwrap_err();
         assert!(
-            e.contains("f.json") && e.contains("format_version") && e.contains('5'),
+            e.contains("f.json") && e.contains("format_version") && e.contains('6'),
             "{e}"
         );
         let mut j = summary("ds", 3);

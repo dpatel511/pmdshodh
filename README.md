@@ -128,6 +128,7 @@ PMDtools option names are accepted as aliases (second column).
 | `-q, --min-baseq N` | `-q`, `--requirebaseq` | 0 | Ignore bases below this base quality. |
 | `--no-clips` | `--noclips` | off | Skip reads with soft or hard clips. |
 | `--no-indels` | `--noindels` | off | Skip reads with insertions or deletions. |
+| `--skip-flags LIST` | — | none | Skip mapped reads with any of these SAM flags, comma-separated: `secondary`, `supplementary`, `duplicate`, `qcfail`. By default they are scored, as by PMDtools. |
 
 ### Model parameters
 
@@ -171,7 +172,7 @@ The defaults are close to the best any damage curve can do on double-stranded li
 
 ### JSON run summary
 
-One file per run, versioned with `format_version` (currently `4`):
+One file per run, versioned with `format_version` (currently `5`, which adds `filters.skip_flags` and the skip reason `skip_flags`):
 
 | Section | Contents |
 |---|---|
@@ -184,7 +185,7 @@ One file per run, versioned with `format_version` (currently `4`):
 
 ### HTML damage report (`report`)
 
-`pmdshodh report run.json [more.json ...] -o report.html` reads summaries written by `damage -o`, `filter --summary` or `score --summary` (`format_version` 1 to 4; fields missing from version 1 are shown as "not recorded"). The JSON stays the source of truth: the report computes rates from its counts and adds nothing new. Per sample, it shows:
+`pmdshodh report run.json [more.json ...] -o report.html` reads summaries written by `damage -o`, `filter --summary` or `score --summary` (`format_version` 1 to 5; fields missing from version 1 are shown as "not recorded"). The JSON stays the source of truth: the report computes rates from its counts and adds nothing new. Per sample, it shows:
 
 - the run: input, reference, command line, library, treatment, model parameters and thresholds;
 - read counts, skipped reads by reason, flag counts and, with `-r`, MD tag agreement;
@@ -268,7 +269,7 @@ pmdshodh corrects these PMDtools behaviours by default. `--pmdtools-compat` repr
 pmdshodh keeps these parts of PMDtools' score as computed, so that scores mean the same:
 
 - The no-damage model assumes a background damage rate of 0.001.
-- Reads are scored regardless of SAM flags (duplicates, secondary and supplementary alignments, paired reads). Remove unwanted reads beforehand; the summary counts them.
+- By default, reads are scored regardless of SAM flags (duplicates, secondary and supplementary alignments, paired reads). Remove unwanted reads beforehand, or skip them with `--skip-flags`; the summary counts them.
 
 The complete list, with reasoning: [docs/design.md](https://github.com/dpatel511/pmdshodh/blob/main/docs/design.md) §5.
 

@@ -10,12 +10,33 @@ use crate::sites::{
     reference_along_read_from_fasta, reference_along_read_pmdtools, score_read,
 };
 
-/// Read-level filters (PMDtools `-m`, `--noclips`, `--noindels`).
+/// Read-level filters (PMDtools `-m`, `--noclips`, `--noindels`; and `--skip-flags`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReadFilters {
     pub min_mapq: u8,
     pub no_clips: bool,
     pub no_indels: bool,
+    /// SAM flag bits from [`SKIP_FLAGS`]: a mapped read with any of them is skipped.
+    pub skip_flags: u16,
+}
+
+/// The flags `--skip-flags` accepts and their SAM bits, in the order the summary lists them.
+pub const SKIP_FLAGS: [(&str, u16); 4] = [
+    ("secondary", 0x100),
+    ("supplementary", 0x800),
+    ("duplicate", 0x400),
+    ("qcfail", 0x200),
+];
+
+impl ReadFilters {
+    /// The names of the flags in `skip_flags`, in [`SKIP_FLAGS`] order.
+    pub fn skip_flag_names(&self) -> Vec<&'static str> {
+        SKIP_FLAGS
+            .iter()
+            .filter(|(_, bit)| self.skip_flags & bit != 0)
+            .map(|(name, _)| *name)
+            .collect()
+    }
 }
 
 /// Why a read was not scored. Every skipped read is counted by reason.
@@ -32,10 +53,12 @@ pub enum SkipReason {
     NoReferenceBases,
     /// `--pmdtools-compat` only: SEQ is 1 base, which PMDtools drops (audit finding B8).
     TooShort,
+    /// `--skip-flags`: a mapped read with a listed flag.
+    Flags,
 }
 
 impl SkipReason {
-    pub const ALL: [SkipReason; 9] = [
+    pub const ALL: [SkipReason; 10] = [
         SkipReason::Unmapped,
         SkipReason::LowMapq,
         SkipReason::Clipped,
@@ -45,6 +68,7 @@ impl SkipReason {
         SkipReason::NoQualities,
         SkipReason::NoReferenceBases,
         SkipReason::TooShort,
+        SkipReason::Flags,
     ];
 
     pub fn name(self) -> &'static str {
@@ -58,6 +82,7 @@ impl SkipReason {
             SkipReason::NoQualities => "no_qualities",
             SkipReason::NoReferenceBases => "no_reference_bases",
             SkipReason::TooShort => "too_short",
+            SkipReason::Flags => "skip_flags",
         }
     }
 }
@@ -148,6 +173,10 @@ struct Fields<'a> {
 /// reference end) is scored from its MD as PMDtools scores it; one with no alignment, or one that
 /// cannot be scored, still counts as unmapped (audit finding B4). No reference window is fetched
 /// for unmapped reads, since they may overhang the reference.
+///
+/// `--skip-flags` applies in both modes, after the unmapped check: a mapped read with a listed
+/// flag counts as `skip_flags`; an unmapped one still counts as unmapped, and compat does not
+/// score it.
 fn process_fields(
     record: &Fields<'_>,
     settings: &Settings,
@@ -156,10 +185,15 @@ fn process_fields(
     damage: Option<&mut DamageCounts>,
 ) -> Result<Outcome, String> {
     let flags = (record.flags)().map_err(|e| format!("invalid FLAG: {e}"))?;
+    let flagged = flags.bits() & filters.skip_flags != 0;
     if !flags.is_unmapped() {
+        if flagged {
+            return Ok(Outcome::Skipped(SkipReason::Flags));
+        }
         return score_fields(record, settings, filters, reference, damage);
     }
-    let placed = settings.pmdtools_compat && (record.cigar)().is_ok_and(|c| !c.is_empty());
+    let placed =
+        settings.pmdtools_compat && !flagged && (record.cigar)().is_ok_and(|c| !c.is_empty());
     if !placed {
         return Ok(Outcome::Skipped(SkipReason::Unmapped));
     }

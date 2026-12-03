@@ -227,6 +227,16 @@ enum TreatmentArg {
     Full,
 }
 
+/// A SAM flag that `--skip-flags` accepts (names as in `pmdshodh::reads::SKIP_FLAGS`).
+#[derive(Clone, Copy, ValueEnum)]
+enum SkipFlag {
+    Secondary,
+    Supplementary,
+    Duplicate,
+    #[value(name = "qcfail")]
+    QcFail,
+}
+
 /// Scoring options shared by all subcommands. PMDtools option names are accepted as aliases.
 #[derive(Args)]
 #[command(group(ArgGroup::new("library_choice").args(["library", "ss"])))]
@@ -321,6 +331,16 @@ struct ModelArgs {
     /// Skip reads with insertions or deletions (PMDtools --noindels).
     #[arg(help_heading = "Read filters", long, visible_alias = "noindels")]
     no_indels: bool,
+    /// Skip mapped reads with any of these SAM flags (comma-separated). Default: none, so flagged
+    /// reads are scored, as by PMDtools.
+    #[arg(
+        help_heading = "Read filters",
+        long,
+        value_enum,
+        value_delimiter = ',',
+        value_name = "LIST"
+    )]
+    skip_flags: Vec<SkipFlag>,
     /// Reproduce PMDtools 0.60 exactly, including its bugs: the reference rebuilt wrongly for reads
     /// combining an insertion or soft clip with a deletion or '=' CIGAR operations, CpG context
     /// wrapping around the read ends, and PMDtools' CpG rule for damage tables. For comparisons.
@@ -399,6 +419,14 @@ impl ModelArgs {
             min_mapq: self.min_mapq,
             no_clips: self.no_clips,
             no_indels: self.no_indels,
+            skip_flags: self.skip_flags.iter().fold(0, |bits, flag| {
+                bits | match flag {
+                    SkipFlag::Secondary => 0x100,
+                    SkipFlag::Supplementary => 0x800,
+                    SkipFlag::Duplicate => 0x400,
+                    SkipFlag::QcFail => 0x200,
+                }
+            }),
         };
         Ok((settings, filters))
     }
