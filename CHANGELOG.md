@@ -6,6 +6,9 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+### Changed
+- BAM headers with many reference sequences are read faster and with half the memory ([#110](https://github.com/dpatel511/pmdshodh/issues/110)). The reference sequences of the header text are checked against the BAM's binary list as it is read, instead of against a second copy of the list. On a BAM with 17.3 million `@SQ` lines, `score` took 13 s instead of 28–32 s and `damage` 16 s instead of 26 s, and both peaked at 2.7 GB instead of 5.5 GB. `filter -@ 4` took 24 s instead of 38 s; its peak stays at 6.0 GB, because it still copies the header ([#111](https://github.com/dpatel511/pmdshodh/issues/111)). Scores, outputs, the header, and the error for a header that does not match its list are the same as before.
+
 ### Added
 - A user guide ([docs/user-guide.md](docs/user-guide.md)) and a page on migrating from PMDtools, with each PMDtools option and its pmdshodh equivalent ([docs/migrating-from-pmdtools.md](docs/migrating-from-pmdtools.md)). docs/design.md and docs/features.md are marked as dated design records ([#100](https://github.com/dpatel511/pmdshodh/issues/100)).
 - Tested on BAMs from aligners that write no MD tags ([#98](https://github.com/dpatel511/pmdshodh/issues/98)): UKY001 mtDNA reads, single-end and paired, aligned with strobealign 0.20.0, minimap2 2.31 (`-ax sr`) and bowtie2 2.5.5 (MD tags removed). Scored with `-r`, in `--library ds` and `ss`, default and compat mode, every read's score, the reads `filter -t 3` keeps, and the damage tables and counts equal those of the same BAMs after `samtools calmd`, and without `-r` each fails with an error naming the missing MD tag (`docs/benchmarks/audit_no_md.py`, 108 checks). No bugs were found. The README lists the aligners tested.
