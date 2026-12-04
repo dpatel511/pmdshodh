@@ -63,24 +63,31 @@ struct Loader {
     /// The header's `M5` checksums (lowercase hex) by sequence name. noodles checks a slice
     /// against its reference only when the slice has one reference sequence; multi-reference
     /// slices carry no checksum, so each whole sequence is checked here when it is loaded.
-    md5: HashMap<Vec<u8>, String>,
+    /// Both loaders share one map: it has an entry per `@SQ` line (#113).
+    md5: Arc<Md5s>,
+}
+
+type Md5s = HashMap<Vec<u8>, String>;
+
+/// The header's `M5` checksums (lowercase hex) by sequence name.
+fn md5s(header: &noodles::sam::Header) -> Md5s {
+    use noodles::sam::header::record::value::map::reference_sequence::tag::MD5_CHECKSUM;
+    header
+        .reference_sequences()
+        .iter()
+        .filter_map(|(name, seq)| {
+            let m5 = seq.other_fields().get(&MD5_CHECKSUM)?;
+            Some((name.to_vec(), m5.to_string().to_ascii_lowercase()))
+        })
+        .collect()
 }
 
 impl Loader {
-    fn open(path: &Path, header: &noodles::sam::Header) -> io::Result<Self> {
-        use noodles::sam::header::record::value::map::reference_sequence::tag::MD5_CHECKSUM;
+    fn open(path: &Path, md5: Arc<Md5s>) -> io::Result<Self> {
         use std::io::Read;
         let mut plain = File::open(path)?;
         let mut magic = [0u8; 2];
         let compressed = plain.read(&mut magic)? == 2 && magic == [0x1f, 0x8b];
-        let md5 = header
-            .reference_sequences()
-            .iter()
-            .filter_map(|(name, seq)| {
-                let m5 = seq.other_fields().get(&MD5_CHECKSUM)?;
-                Some((name.to_vec(), m5.to_string().to_ascii_lowercase()))
-            })
-            .collect();
         Ok(Loader {
             reader: fasta::io::indexed_reader::Builder::default().build_from_path(path)?,
             plain: (!compressed).then_some(plain),
@@ -282,8 +289,9 @@ impl Reference {
     pub fn enable_cram(&mut self, path: &Path, header: &noodles::sam::Header) -> io::Result<()> {
         let loaded = Arc::new(AtomicUsize::new(0));
         let staged: Staged = Arc::default();
+        let md5 = Arc::new(md5s(header));
         let adapter = UppercaseAdapter {
-            loader: Loader::open(path, header)?,
+            loader: Loader::open(path, Arc::clone(&md5))?,
             staged: Arc::clone(&staged),
             loaded: Arc::clone(&loaded),
         };
@@ -291,7 +299,7 @@ impl Reference {
             repository: fasta::Repository::new(adapter),
             loaded,
             last: None,
-            loader: Loader::open(path, header)?,
+            loader: Loader::open(path, md5)?,
             staged,
             cached: HashSet::new(),
         });
