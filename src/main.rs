@@ -581,7 +581,7 @@ fn open_alignments(
         }
         InputFormat::Sam
     };
-    let source: Box<dyn Read + Send> = Box::new(source);
+    let mut source: Box<dyn Read + Send> = Box::new(source);
     let invalid_header = |e: io::Error| Failure::Input(format!("invalid header: {e}"));
     let (reader, header) = if let InputFormat::Cram = format {
         let (Some(r), Some(p)) = (reference.as_mut(), reference_path) else {
@@ -597,6 +597,13 @@ fn open_alignments(
         (InputReader::Cram(reader), header)
     } else {
         use noodles_util::alignment::io::Format;
+        // noodles reads a BAM header with a second copy of its reference sequences (#110).
+        let bam_header = match format {
+            InputFormat::Bam => {
+                Some(pmdshodh::bam_header::read_header(&mut source).map_err(invalid_header)?)
+            }
+            _ => None,
+        };
         let mut reader = alignment::io::reader::Builder::default()
             .set_compression_method(None)
             .set_format(match format {
@@ -605,7 +612,10 @@ fn open_alignments(
             })
             .build_from_reader(source)
             .map_err(cannot_read)?;
-        let header = reader.read_header().map_err(invalid_header)?;
+        let header = match bam_header {
+            Some(header) => header,
+            None => reader.read_header().map_err(invalid_header)?,
+        };
         (InputReader::Alignment(reader), header)
     };
     let missing = match (reference.as_ref(), reference_path) {

@@ -5,6 +5,7 @@
 //! line, its outputs and the JSON run summary (`format_version`). This library holds the
 //! command's internals; its API may change in any release, including patch releases.
 
+pub mod bam_header;
 pub mod bgzf;
 pub mod cram;
 pub mod damage;
