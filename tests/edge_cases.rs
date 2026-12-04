@@ -324,6 +324,22 @@ fn reference_problems_are_input_errors() {
         &["score", "--quiet", "-r", s(&fasta), s(&length)],
         "c1 has 301 bases in the header, 300 in the reference",
     );
+    // With several, the count and the first one are named.
+    let lengths = write(
+        "lengths.sam",
+        format!("@SQ\tSN:c3\tLN:300\n@SQ\tSN:c2\tLN:299\n@SQ\tSN:c1\tLN:301\n{on_c1}\n"),
+    );
+    input_error(
+        &["score", "--quiet", "-r", s(&fasta), s(&lengths)],
+        "(2 of 3 sequences have a different length; c2 has 299 bases in the header, 300 in the \
+         reference)",
+    );
+    // A one-sequence header whose sequence is not in the FASTA.
+    let one = write("one.sam", "@SQ\tSN:c3\tLN:300\n".to_string());
+    input_error(
+        &["score", "--quiet", "-r", s(&fasta), s(&one)],
+        "(c3 is not in the reference)",
+    );
 
     // A header that shares no sequence with the FASTA (e.g. "chr1" against "1") is the wrong
     // reference: an error before any record is read.

@@ -1031,34 +1031,46 @@ fn check_reference(
             path.display()
         ))
     };
-    let mut differ = Vec::new();
-    let mut missing = Vec::new();
+    // Counts, and the first of each kind for the messages: no string per sequence (#112).
+    let (mut differ, mut missing) = (0, 0);
+    let (mut first_differ, mut first_missing) = (None, None);
     for (name, seq) in header.reference_sequences() {
-        let name = name.to_string();
         let len = usize::from(seq.length());
-        match reference.length(&name) {
+        let found = match std::str::from_utf8(name) {
+            Ok(name) => reference.length(name),
+            Err(_) => reference.length(&name.to_string()),
+        };
+        match found {
             Some(l) if l == len => {}
-            Some(l) => differ.push(format!(
-                "{name} has {len} bases in the header, {l} in the reference"
-            )),
-            None => missing.push(name),
+            Some(l) => {
+                differ += 1;
+                first_differ.get_or_insert_with(|| {
+                    format!("{name} has {len} bases in the header, {l} in the reference")
+                });
+            }
+            None => {
+                missing += 1;
+                first_missing.get_or_insert_with(|| name.to_string());
+            }
         }
     }
     let n = header.reference_sequences().len();
-    if let Some(first) = differ.first() {
+    if let Some(first) = first_differ {
         return Err(mismatch(format!(
-            "{} of {n} sequences have a different length; {first}",
-            differ.len()
+            "{differ} of {n} sequences have a different length; {first}"
         )));
     }
-    if n > 0 && missing.len() == n {
+    if n > 0 && missing == n {
         return Err(mismatch(if n == 1 {
-            format!("{} is not in the reference", missing[0])
+            format!(
+                "{} is not in the reference",
+                first_missing.unwrap_or_default()
+            )
         } else {
             format!("none of the {n} header sequences is in the reference")
         }));
     }
-    Ok(missing.len())
+    Ok(missing)
 }
 
 fn score_batch(
