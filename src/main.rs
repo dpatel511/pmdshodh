@@ -1739,17 +1739,18 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
     )?;
 
     let mut progress = display::Progress::new("filter", args.quiet);
-    let (mut reader, in_header, mut reference, input_format, missing_sequences) =
+    let (mut reader, mut header, mut reference, input_format, missing_sequences) =
         open_alignments(&args.input, &args.model)?;
 
-    let mut out_header = in_header.clone();
+    // The @PG line goes into the input header itself: reading uses only its reference
+    // sequences, and a copy costs as much as the header (#111).
     let program = Map::<sam::header::record::value::map::Program>::builder()
         .insert(pg::NAME, "pmdshodh")
         .insert(pg::VERSION, env!("CARGO_PKG_VERSION"))
         .insert(pg::COMMAND_LINE, command_line())
         .build()
         .map_err(|e| Failure::Runtime(format!("cannot build @PG line: {e}")))?;
-    out_header
+    header
         .programs_mut()
         .add("pmdshodh", program)
         .map_err(|e| Failure::Runtime(format!("cannot add @PG line: {e}")))?;
@@ -1764,7 +1765,7 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
         .transpose()?;
     let mut writer = OutWriter::new(format, sink, args.model.threads)?;
     let write_err = output.write_err();
-    writer.write_header(&out_header).map_err(&write_err)?;
+    writer.write_header(&header).map_err(&write_err)?;
 
     let tag = match args.tag_name {
         TagName::Pm => Tag::new(b'p', b'm'),
@@ -1773,7 +1774,7 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
     let mut summary = Summary::new(args.summary.range);
     scan(
         &mut reader,
-        &in_header,
+        &header,
         &mut reference,
         &settings,
         &filters,
@@ -1793,7 +1794,7 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
             }
             // score and damage read SAM without a header (`samtools view | ...`); a kept record
             // can only be written if its references are @SQ lines.
-            check_reference_ids(record, &in_header).map_err(|msg| {
+            check_reference_ids(record, &header).map_err(|msg| {
                 let name = record.name().map_or_else(|| "*".into(), |n| n.to_string());
                 Failure::Input(format!("read {name}: {msg}"))
             })?;
@@ -1801,7 +1802,7 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
             // a record got the writer's CG tag besides the one in its data: two CG tags.
             let long_cigar = record.cigar().len() > usize::from(u16::MAX);
             if args.tag || long_cigar {
-                let mut buf = RecordBuf::try_from_alignment_record(&in_header, record)
+                let mut buf = RecordBuf::try_from_alignment_record(&header, record)
                     .map_err(|e| Failure::Input(format!("cannot copy record: {e}")))?;
                 if long_cigar {
                     buf.data_mut().remove(&Tag::new(b'C', b'G'));
@@ -1813,16 +1814,14 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
                     };
                     buf.data_mut().insert(tag, value);
                 }
-                writer.write_record(&out_header, &buf).map_err(&write_err)?;
+                writer.write_record(&header, &buf).map_err(&write_err)?;
             } else {
-                writer
-                    .write_record(&out_header, record)
-                    .map_err(&write_err)?;
+                writer.write_record(&header, record).map_err(&write_err)?;
             }
             Ok(Some(true))
         },
     )?;
-    writer.finish(&out_header).map_err(&write_err)?;
+    writer.finish(&header).map_err(&write_err)?;
     drop(writer);
     output.commit()?;
 
