@@ -26,7 +26,8 @@ pub struct Reference {
     reader: fasta::io::IndexedReader<fasta::io::BufReader<File>>,
     /// Sequence name and length, in index order.
     sequences: Vec<(String, usize)>,
-    ids: HashMap<String, usize>,
+    /// Sequence index by name, shared with the CRAM loaders (#118).
+    ids: Arc<Ids>,
     blocks: HashMap<(usize, usize), Vec<u8>>,
     /// Cached block keys, least recently used first.
     order: VecDeque<(usize, usize)>,
@@ -65,9 +66,13 @@ struct Loader {
     /// slices carry no checksum, so each whole sequence is checked here when it is loaded.
     /// Both loaders share one map: it has an entry per `@SQ` line (#113).
     md5: Arc<Md5s>,
+    /// Index positions by sequence name, so a sequence is looked up rather than found by scanning
+    /// the index (#118).
+    ids: Arc<Ids>,
 }
 
 type Md5s = HashMap<Vec<u8>, String>;
+type Ids = HashMap<String, usize>;
 
 /// The header's `M5` checksums (lowercase hex) by sequence name.
 fn md5s(header: &noodles::sam::Header) -> Md5s {
@@ -83,7 +88,7 @@ fn md5s(header: &noodles::sam::Header) -> Md5s {
 }
 
 impl Loader {
-    fn open(path: &Path, md5: Arc<Md5s>) -> io::Result<Self> {
+    fn open(path: &Path, md5: Arc<Md5s>, ids: Arc<Ids>) -> io::Result<Self> {
         use std::io::Read;
         let mut plain = File::open(path)?;
         let mut magic = [0u8; 2];
@@ -92,6 +97,7 @@ impl Loader {
             reader: fasta::io::indexed_reader::Builder::default().build_from_path(path)?,
             plain: (!compressed).then_some(plain),
             md5,
+            ids,
         })
     }
 
@@ -107,10 +113,10 @@ impl Loader {
     /// Read a whole sequence, uppercased, without checking it.
     fn read(&mut self, name: &[u8]) -> io::Result<Vec<u8>> {
         let index: &[fasta::fai::Record] = self.reader.index().as_ref();
-        let record = index
-            .iter()
-            .find(|r| AsRef::<[u8]>::as_ref(r.name()) == name)
-            .cloned();
+        let record = std::str::from_utf8(name)
+            .ok()
+            .and_then(|name| self.ids.get(name))
+            .map(|&i| index[i].clone());
         let Some(record) = record else {
             // Not in the index: noodles' error names the sequence.
             return self
@@ -277,7 +283,7 @@ impl Reference {
         Ok(Reference {
             reader,
             sequences,
-            ids,
+            ids: Arc::new(ids),
             blocks: HashMap::new(),
             order: VecDeque::new(),
             cram: None,
@@ -291,7 +297,7 @@ impl Reference {
         let staged: Staged = Arc::default();
         let md5 = Arc::new(md5s(header));
         let adapter = UppercaseAdapter {
-            loader: Loader::open(path, Arc::clone(&md5))?,
+            loader: Loader::open(path, Arc::clone(&md5), Arc::clone(&self.ids))?,
             staged: Arc::clone(&staged),
             loaded: Arc::clone(&loaded),
         };
@@ -299,7 +305,7 @@ impl Reference {
             repository: fasta::Repository::new(adapter),
             loaded,
             last: None,
-            loader: Loader::open(path, md5)?,
+            loader: Loader::open(path, md5, Arc::clone(&self.ids))?,
             staged,
             cached: HashSet::new(),
         });
@@ -571,6 +577,13 @@ mod tests {
         assert_eq!(c1, seq.to_ascii_uppercase());
         assert_eq!(loaded, seq.len());
         assert_eq!(load(&path, b"c2").0, b"AC");
+
+        // A name the FASTA does not have: noodles' error names it (#118).
+        let mut r = Reference::open(&path).unwrap();
+        r.enable_cram(&path, &Default::default()).unwrap();
+        let c = r.cram.as_ref().unwrap();
+        let e = c.repository.get(b"c3").unwrap().unwrap_err();
+        assert_eq!(e.to_string(), "invalid reference sequence name: c3");
 
         // No final newline.
         let text = std::fs::read(&path).unwrap();
