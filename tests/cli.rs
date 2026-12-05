@@ -406,6 +406,402 @@ fn summary_json_counts_and_versions() {
     assert_eq!(j["model"]["null_background"], 0.001);
 }
 
+/// The frozen JSON run summary, `format_version` 5 (#102): every field and the JSON types it may
+/// take. `int` and `float` are told apart as serde_json reads them. `x[]` is an element of array
+/// `x`, and `*` a key of a map whose keys are data (read lengths). Under the compatibility policy
+/// (README, "JSON run summary"), a new field keeps version 5 and is added here; removing or
+/// renaming a field, or a new type for it, needs a new `format_version`.
+const FORMAT_5_FIELDS: &str = "
+command string
+damage object
+damage.first_position object
+damage.first_position.c_to_t float|null
+damage.first_position.n int
+damage.first_position.se float|null
+damage.five_prime object
+damage.five_prime.C object
+damage.five_prime.C.A array
+damage.five_prime.C.A[] int
+damage.five_prime.C.C array
+damage.five_prime.C.C[] int
+damage.five_prime.C.G array
+damage.five_prime.C.G[] int
+damage.five_prime.C.T array
+damage.five_prime.C.T[] int
+damage.five_prime.G object
+damage.five_prime.G.A array
+damage.five_prime.G.A[] int
+damage.five_prime.G.C array
+damage.five_prime.G.C[] int
+damage.five_prime.G.G array
+damage.five_prime.G.G[] int
+damage.five_prime.G.T array
+damage.five_prime.G.T[] int
+damage.orientation string
+damage.range int
+damage.reads_used string
+damage.three_prime object
+damage.three_prime.C object
+damage.three_prime.C.A array
+damage.three_prime.C.A[] int
+damage.three_prime.C.C array
+damage.three_prime.C.C[] int
+damage.three_prime.C.G array
+damage.three_prime.C.G[] int
+damage.three_prime.C.T array
+damage.three_prime.C.T[] int
+damage.three_prime.G object
+damage.three_prime.G.A array
+damage.three_prime.G.A[] int
+damage.three_prime.G.C array
+damage.three_prime.G.C[] int
+damage.three_prime.G.G array
+damage.three_prime.G.G[] int
+damage.three_prime.G.T array
+damage.three_prime.G.T[] int
+filters object
+filters.min_baseq int
+filters.min_mapq int
+filters.no_clips bool
+filters.no_indels bool
+filters.skip_flags array
+filters.skip_flags[] string
+filters.threshold float|null
+filters.upper_threshold float|null
+format_version int
+input string
+input_format string
+length_histogram object
+length_histogram.kept object|null
+length_histogram.kept.* int
+length_histogram.scored object
+length_histogram.scored.* int
+mode object
+mode.library string
+mode.pmdtools_compat bool
+mode.treatment string
+mode_check object
+mode_check.library object
+mode_check.library.agrees bool|null
+mode_check.library.c_sites int
+mode_check.library.cpg_c_to_t float|null
+mode_check.library.cpg_g_to_a float|null
+mode_check.library.cpg_sites int
+mode_check.library.g_sites int
+mode_check.library.pattern string|null
+mode_check.library.three_prime_c_to_t float|null
+mode_check.library.three_prime_g_to_a float|null
+mode_check.treatment object
+mode_check.treatment.agrees bool|null
+mode_check.treatment.background float|null
+mode_check.treatment.cpg_sites int
+mode_check.treatment.first_base float|null
+mode_check.treatment.first_base_cpg float|null
+mode_check.treatment.pattern string|null
+mode_check.treatment.second_base float|null
+mode_check.treatment.sites int
+model object
+model.null_background float
+model.pi_ancient float
+model.pi_contamination float
+model.pmd_c float
+model.pmd_p float
+reads object
+reads.flags object
+reads.flags.duplicate int
+reads.flags.paired int
+reads.flags.qc_fail int
+reads.flags.reverse int
+reads.flags.secondary int
+reads.flags.supplementary int
+reads.input int
+reads.kept int|null
+reads.kept_at_threshold object
+reads.kept_at_threshold.1 int
+reads.kept_at_threshold.2 int
+reads.kept_at_threshold.3 int
+reads.kept_at_threshold.5 int
+reads.no_informative_sites int
+reads.removed_by_threshold int|null
+reads.scored int
+reads.skipped object
+reads.skipped.clips int
+reads.skipped.indels int
+reads.skipped.min_mapq int
+reads.skipped.no_qualities int
+reads.skipped.no_reference_bases int
+reads.skipped.no_sequence int
+reads.skipped.skip_flags int
+reads.skipped.too_short int
+reads.skipped.unmapped int
+reads.skipped.unsupported_cigar int
+reference object
+reference.bases_from string
+reference.md_tags object|null
+reference.md_tags.absent int
+reference.md_tags.agree int
+reference.md_tags.disagree int
+reference.path string|null
+score_histogram object
+score_histogram.bin_width float
+score_histogram.counts array
+score_histogram.counts[] int
+score_histogram.max float
+score_histogram.min float
+score_histogram.overflow int
+score_histogram.underflow int
+subcommand string
+tool object
+tool.name string
+tool.version string
+";
+
+/// Path of every value in `v` (see `FORMAT_5_FIELDS`), with the JSON types seen there.
+fn field_types(
+    v: &serde_json::Value,
+    path: &str,
+    out: &mut std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>>,
+) {
+    use serde_json::Value as J;
+    let t = match v {
+        J::Null => "null",
+        J::Bool(_) => "bool",
+        J::Number(n) if n.is_f64() => "float",
+        J::Number(_) => "int",
+        J::String(_) => "string",
+        J::Array(_) => "array",
+        J::Object(_) => "object",
+    };
+    if !path.is_empty() {
+        out.entry(path.to_string()).or_default().insert(t);
+    }
+    match v {
+        J::Object(m) => {
+            for (k, x) in m {
+                let key = if path.starts_with("length_histogram.") {
+                    "*"
+                } else {
+                    k
+                };
+                let p = if path.is_empty() {
+                    key.to_string()
+                } else {
+                    format!("{path}.{key}")
+                };
+                field_types(x, &p, out);
+            }
+        }
+        J::Array(a) => a
+            .iter()
+            .for_each(|x| field_types(x, &format!("{path}[]"), out)),
+        _ => {}
+    }
+}
+
+/// #102: `format_version` 5 is frozen. Summaries from every subcommand, input format and kind of
+/// run have exactly the fields of `FORMAT_5_FIELDS`, with those types and fixed values, and
+/// together they show every type listed.
+#[test]
+fn summary_format_5_fields_are_frozen() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let dir = tmp_dir("format_5_frozen");
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    let (sam, cram, fa) = (
+        data("reads_random.sam"),
+        data("pairs.cram"),
+        data("pairs.fa"),
+    );
+    let (kept, js) = (dir.join("kept.bam"), dir.join("s.json"));
+    let runs: Vec<Vec<String>> = vec![
+        // SAM, MD tags, ds untreated, no thresholds.
+        vec!["damage".into(), s(&sam), "-o".into(), s(&js)],
+        // ss, half, compat, every skip flag.
+        [
+            "score",
+            "--library",
+            "ss",
+            "--treatment",
+            "half",
+            "--pmdtools-compat",
+        ]
+        .iter()
+        .map(|x| x.to_string())
+        .chain([
+            "--skip-flags".into(),
+            "secondary,supplementary,duplicate,qcfail".into(),
+            s(&sam),
+            "-o".into(),
+            "-".into(),
+            "--summary".into(),
+            s(&js),
+        ])
+        .collect(),
+        // CRAM with -r, both thresholds, full treatment; reads kept.
+        [
+            "filter",
+            "-t",
+            "-1000",
+            "--upper-threshold",
+            "1000",
+            "--treatment",
+            "full",
+        ]
+        .iter()
+        .map(|x| x.to_string())
+        .chain(["-r".into(), s(&fa), s(&cram), "-o".into(), s(&kept)])
+        .chain(["--summary".into(), s(&js)])
+        .collect(),
+        // BAM input (the BAM just written), -r.
+        vec![
+            "damage".into(),
+            "-r".into(),
+            s(&fa),
+            s(&kept),
+            "-o".into(),
+            s(&js),
+        ],
+        // No reads: rates and the first-base rate are null.
+        vec![
+            "damage".into(),
+            "-r".into(),
+            s(&fa),
+            s(&data("pairs_empty.cram")),
+            "-o".into(),
+            s(&js),
+        ],
+    ];
+    let spec: BTreeMap<&str, BTreeSet<&str>> = FORMAT_5_FIELDS
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let (p, t) = l.split_once(' ').unwrap();
+            (p, t.split('|').collect())
+        })
+        .collect();
+    let mut seen: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    let mut values: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for args in &runs {
+        let mut all = vec![args[0].clone(), "--quiet".to_string()];
+        all.extend(args[1..].iter().cloned());
+        let o = run(&all.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let j: serde_json::Value = serde_json::from_str(&fs::read_to_string(&js).unwrap()).unwrap();
+        let mut here = BTreeMap::new();
+        field_types(&j, "", &mut here);
+        for (p, ts) in &here {
+            let want = spec
+                .get(p.as_str())
+                .unwrap_or_else(|| panic!("{args:?}: new field {p}"));
+            assert!(
+                ts.is_subset(want),
+                "{args:?}: {p} is {ts:?}, frozen as {want:?}"
+            );
+            seen.entry(p.clone()).or_default().extend(ts);
+        }
+        // Every field is present whenever the object holding it is.
+        for p in spec
+            .keys()
+            .filter(|p| !p.contains('*') && !p.contains("[]"))
+        {
+            let parent = p.rsplit_once('.').map(|(a, _)| a);
+            let parent_is_object =
+                parent.is_none_or(|a| here.get(a).is_some_and(|t| t.contains("object")));
+            assert!(
+                !parent_is_object || here.contains_key(*p),
+                "{args:?}: no field {p}"
+            );
+        }
+        // `reads.skipped` is an open map: input = scored + every skipped count, whatever its name.
+        let r = &j["reads"];
+        let skipped: u64 = r["skipped"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_u64().unwrap())
+            .sum();
+        assert_eq!(
+            r["input"].as_u64(),
+            Some(r["scored"].as_u64().unwrap() + skipped),
+            "{args:?}"
+        );
+        // Fixed values.
+        assert_eq!(j["format_version"], 5);
+        assert_eq!(j["tool"]["name"], "pmdshodh");
+        assert_eq!(j["damage"]["orientation"], "molecule");
+        assert_eq!(j["damage"]["reads_used"], "scored");
+        let h = &j["score_histogram"];
+        assert_eq!(
+            (
+                h["bin_width"].as_f64(),
+                h["min"].as_f64(),
+                h["max"].as_f64()
+            ),
+            (Some(0.5), Some(-20.0), Some(40.0))
+        );
+        assert_eq!(h["counts"].as_array().unwrap().len(), 120);
+        let range = j["damage"]["range"].as_u64().unwrap() as usize;
+        for end in ["five_prime", "three_prime"] {
+            for (r, b) in ["C", "G"]
+                .iter()
+                .flat_map(|r| ["A", "C", "G", "T"].map(|b| (*r, b)))
+            {
+                assert_eq!(
+                    j["damage"][end][r][b].as_array().unwrap().len(),
+                    range,
+                    "{end}.{r}.{b}"
+                );
+            }
+        }
+        for (field, v) in [
+            ("subcommand", &j["subcommand"]),
+            ("input_format", &j["input_format"]),
+            ("reference.bases_from", &j["reference"]["bases_from"]),
+            ("mode.library", &j["mode"]["library"]),
+            ("mode.treatment", &j["mode"]["treatment"]),
+        ] {
+            values
+                .entry(field)
+                .or_default()
+                .insert(v.as_str().unwrap().to_string());
+        }
+        for f in j["filters"]["skip_flags"].as_array().unwrap() {
+            values
+                .entry("filters.skip_flags[]")
+                .or_default()
+                .insert(f.as_str().unwrap().to_string());
+        }
+    }
+    // The enumerated strings: a new value needs a new format_version.
+    let set = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(values["subcommand"], set(&["damage", "filter", "score"]));
+    assert_eq!(values["input_format"], set(&["bam", "cram", "sam"]));
+    assert_eq!(values["reference.bases_from"], set(&["md", "reference"]));
+    assert_eq!(values["mode.library"], set(&["ds", "ss"]));
+    assert_eq!(values["mode.treatment"], set(&["full", "half", "none"]));
+    assert_eq!(
+        values["filters.skip_flags[]"],
+        set(&["duplicate", "qcfail", "secondary", "supplementary"])
+    );
+    // Every listed type was seen, so the list has no stale entries. A mode_check call (`pattern`
+    // and `agrees` not null) needs more sites than the test data has; the mode_check unit tests
+    // pin those values.
+    for (p, want) in &spec {
+        let mut want = want.clone();
+        if p.starts_with("mode_check.") && (p.ends_with(".pattern") || p.ends_with(".agrees")) {
+            want.retain(|t| *t == "null");
+        }
+        let got = seen.get(*p).cloned().unwrap_or_default();
+        assert!(
+            want.is_subset(&got),
+            "{p}: listed as {want:?}, seen only as {got:?}"
+        );
+    }
+}
+
 #[test]
 fn filter_summary_counts_kept_and_removed() {
     let dir = tmp_dir("filter_summary");

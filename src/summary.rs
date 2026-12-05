@@ -1,5 +1,7 @@
-//! Run summary written as JSON for MultiQC (docs/design.md section 6). Changing any field requires
-//! bumping `FORMAT_VERSION` (CLAUDE.md §7). No timestamps: identical runs give identical files.
+//! Run summary written as JSON for MultiQC (docs/design.md section 6). `FORMAT_VERSION` 5 is frozen
+//! (#102; README, "Compatibility of the JSON run summary"): a new field keeps it and is added to the
+//! field list in `tests/cli.rs`; removing, renaming or retyping a field, or a new value for a field
+//! with a fixed set of names, needs a new version. No timestamps: identical runs give identical files.
 
 use std::collections::BTreeMap;
 

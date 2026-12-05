@@ -483,6 +483,16 @@ mod tests {
         }
     }
 
+    /// #102: `mode_check.*.pattern` has a fixed set of names in `format_version` 5; a new one
+    /// needs a new version (README, "Compatibility of the JSON run summary").
+    #[test]
+    fn pattern_names_are_frozen() {
+        let libraries = [Library::DoubleStranded, Library::SingleStranded].map(library_name);
+        assert_eq!(libraries, ["ds", "ss"]);
+        let treatments = [Treatment::None, Treatment::Half, Treatment::Full].map(treatment_name);
+        assert_eq!(treatments, ["none", "half", "full"]);
+    }
+
     #[test]
     fn notes_and_json_for_disagreements() {
         // UKY001: untreated single-stranded, scored as ds.

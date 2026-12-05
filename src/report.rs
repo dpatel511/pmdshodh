@@ -1560,6 +1560,36 @@ mod tests {
         assert!(e.contains("filters.skip_flags"), "{e}");
     }
 
+    /// #102: a new field keeps `format_version` 5 (README, "JSON run summary"), so fields this
+    /// pmdshodh does not know, at the top level or nested, leave the page unchanged. A new key in
+    /// the open maps `reads.skipped` and `reads.flags` is listed with the others.
+    #[test]
+    fn version_5_ignores_fields_it_does_not_know() {
+        let mut v5 = summary("ds", 3);
+        v5["format_version"] = json!(5);
+        v5["filters"]["skip_flags"] = json!([]);
+        let page = |j: &Value| render(&[parse("run.json", j).unwrap()]);
+        let mut newer = v5.clone();
+        newer["new_section"] = json!({"rate": 0.5, "names": ["a"]});
+        newer["reads"]["new_count"] = json!(7);
+        newer["filters"]["new_option"] = json!(null);
+        newer["damage"]["new_table"] = json!([1, 2]);
+        newer["mode_check"] =
+            json!({"library": {"pattern": "ss", "agrees": false, "new_rate": 0.5}});
+        assert_eq!(page(&newer), page(&v5));
+        newer["reads"]["skipped"]["new_reason"] = json!(4);
+        newer["reads"]["flags"]["new_flag"] = json!(2);
+        let html = page(&newer);
+        assert!(
+            html.contains("Skipped: new reason"),
+            "a new skip reason is listed"
+        );
+        assert!(
+            html.contains("Flag: new flag"),
+            "a new flag count is listed"
+        );
+    }
+
     /// `reads.kept_at_threshold` (#97) is shown in the Reads table when present, by threshold;
     /// without it (versions 1 to 4, earlier version 5 summaries) the page is as before.
     #[test]
