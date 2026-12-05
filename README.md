@@ -178,7 +178,7 @@ The defaults are close to the best any damage curve can do on double-stranded li
 
 ### JSON run summary
 
-One file per run, versioned with `format_version` (currently `5`, which adds `filters.skip_flags`, the skip reason `skip_flags`, `reads.kept_at_threshold` and `mode_check`):
+One file per run, versioned with `format_version` (currently `5`, which adds `filters.skip_flags`, the skip reason `skip_flags`, `reads.kept_at_threshold` and `mode_check`). The fields and their types are frozen (see [Compatibility](#compatibility-of-the-json-run-summary) below):
 
 | Section | Contents |
 |---|---|
@@ -189,6 +189,32 @@ One file per run, versioned with `format_version` (currently `5`, which adds `fi
 | `score_histogram`, `length_histogram` | Score distribution (0.5-wide bins from −20 to 40), read lengths |
 | `damage` | Counts of read bases A/C/G/T at reference C and G, by position from each molecule end; first-base C→T rate with standard error |
 | `mode_check` | The damage pattern against `--library` and `--treatment`. `library`: 3′ terminal C→T and G→A, in all contexts and at CpG sites. `treatment`: 5′ C→T outside CpG sites at the first and second base and in the background (bases 21–25), and at CpG sites at the first base. Each has a `pattern` (`ss` or `ds`; `none`, `half` or `full`) and whether it `agrees` with the mode; both are null without a clear call, for example with fewer than 500 sites or in modern DNA. These counts use every site and the reference's CpG context, so they are the same in every mode, and are counted in every run. |
+
+#### Compatibility of the JSON run summary
+
+`format_version` 5 is frozen from pmdshodh 0.4.0. A test pins every field and its JSON type, and the fixed values: the histogram bins and the names listed below.
+
+**Keeps `format_version` 5:**
+- A new field, anywhere. Readers must ignore fields they do not know.
+- A new key in `reads.skipped` or `reads.flags`. These are open maps: read every key, not a fixed list. `reads.input` equals `reads.scored` plus the sum of all `reads.skipped` counts, whatever their names.
+
+**Needs a new `format_version`:**
+- A field removed or renamed.
+- A field given another JSON type, including a field that is never null becoming nullable.
+- A field given another meaning, unit or scale, including the histogram bins.
+- A new value for a field with a fixed set of names:
+  - `subcommand`;
+  - `input_format`;
+  - `reference.bases_from`;
+  - `mode.library` and `mode.treatment`;
+  - `mode_check.*.pattern`;
+  - the names in `filters.skip_flags`.
+
+**When it changes:**
+- A new field, or a new `format_version`, comes only in a minor release before 1.0.0 (0.y.0), in a new `1.0.0-beta`, or in a major release from 1.0.0 ([docs/roadmap.md](docs/roadmap.md), Versioning).
+- A patch release changes the JSON only where a fix corrects a value.
+- Readers should accept the versions they know, and treat a higher one as unknown.
+- `report` reads every version from 1 on. Dropping one needs a major release.
 
 ### HTML damage report (`report`)
 
