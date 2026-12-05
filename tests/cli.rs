@@ -715,6 +715,19 @@ fn summary_format_5_fields_are_frozen() {
                 "{args:?}: no field {p}"
             );
         }
+        // `reads.skipped` is an open map: input = scored + every skipped count, whatever its name.
+        let r = &j["reads"];
+        let skipped: u64 = r["skipped"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_u64().unwrap())
+            .sum();
+        assert_eq!(
+            r["input"].as_u64(),
+            Some(r["scored"].as_u64().unwrap() + skipped),
+            "{args:?}"
+        );
         // Fixed values.
         assert_eq!(j["format_version"], 5);
         assert_eq!(j["tool"]["name"], "pmdshodh");

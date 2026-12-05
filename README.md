@@ -195,7 +195,7 @@ One file per run, versioned with `format_version` (currently `5`, which adds `fi
 `format_version` 5 is frozen from pmdshodh 0.4.0. A test pins every field and its JSON type, and the fixed values: the histogram bins and the names listed below.
 
 **Keeps `format_version` 5:**
-- A new field, anywhere. Readers must ignore fields they do not know.
+- A new field, anywhere. Readers must ignore fields they do not know, and treat fields added after 0.4.0 as optional: an older version 5 file lacks them.
 - A new key in `reads.skipped` or `reads.flags`. These are open maps: read every key, not a fixed list. `reads.input` equals `reads.scored` plus the sum of all `reads.skipped` counts, whatever their names.
 
 **Needs a new `format_version`:**
@@ -211,7 +211,8 @@ One file per run, versioned with `format_version` (currently `5`, which adds `fi
   - the names in `filters.skip_flags`.
 
 **When it changes:**
-- A new field, or a new `format_version`, comes only in a minor release before 1.0.0 (0.y.0), in a new `1.0.0-beta`, or in a major release from 1.0.0 ([docs/roadmap.md](docs/roadmap.md), Versioning).
+- A new field comes in a minor release or a new `1.0.0-beta`.
+- A new `format_version` comes in a minor release before 1.0.0 (0.y.0), in a new `1.0.0-beta`, or in a major release from 1.0.0 ([docs/roadmap.md](docs/roadmap.md), Versioning).
 - A patch release changes the JSON only where a fix corrects a value.
 - Readers should accept the versions they know, and treat a higher one as unknown.
 - `report` reads every version from 1 on. Dropping one needs a major release.
