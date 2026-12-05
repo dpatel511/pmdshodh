@@ -6,6 +6,16 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
+Options and checks for choosing reads and thresholds, faster reading of BAM headers with many reference sequences, user docs, and a frozen JSON run summary (`format_version` 5, with a compatibility policy).
+
+Without the new options, scores, kept reads and stdout are unchanged from 0.3.5. The JSON run summary differs only by its version 5 additions. This was checked on ten real BAMs (ss and ds; untreated, UDG-half and full-UDG), in default and compat mode, with `score`, `filter -t 3 --tag --tag-name DS` and `damage`. All 120 comparisons were identical:
+- scores;
+- kept records with their `DS` tags;
+- headers apart from `@PG`;
+- summaries apart from the new fields.
+
 ### Changed
 - BAM headers with many reference sequences are read faster and with half the memory ([#110](https://github.com/dpatel511/pmdshodh/issues/110)). The reference sequences of the header text are checked against the BAM's binary list as it is read, instead of against a second copy of the list. On a BAM with 17.3 million `@SQ` lines, `score` took 13 s instead of 28–32 s and `damage` 16 s instead of 26 s, and both peaked at 2.7 GB instead of 5.5 GB. `filter -@ 4` took 24 s instead of 38 s. Scores, outputs, the header, and the error for a header that does not match its list are the same as before.
 - `filter` adds its `@PG` line to the input header instead of to a copy of it ([#111](https://github.com/dpatel511/pmdshodh/issues/111)). The copy took as much memory as the header: on the BAM above, `filter` now peaks at 3.3 GB instead of 6.0 GB, and `filter --tag -@ 4` takes 20 s instead of 26 s. Its output is unchanged.
@@ -24,6 +34,12 @@ Changes to the JSON run summary are listed with its `format_version`.
   - **Needs a new version:** a field removed, renamed, given another type, meaning, unit or scale, or a new value for a field with a fixed set of names.
   - **Releases:** a new field comes in a minor release or a new `1.0.0-beta`; a new version, in a minor release before 1.0.0, a new `1.0.0-beta`, or a major release. `report` reads every version from 1 on.
   - **Tests:** every field and its JSON type are pinned against summaries from `filter`, `score` and `damage` on SAM, BAM and CRAM input. Another test checks that `report` ignores fields it does not know.
+- Releases are also published to crates.io by the release workflow, with trusted publishing ([#92](https://github.com/dpatel511/pmdshodh/pull/92)).
+- Tested with bamdam 0.4.3 ([#99](https://github.com/dpatel511/pmdshodh/issues/99)) on its tutorial data (794,305 records). `bamdam compute` reads the `DS:Z` tags that `filter -t -9999 --tag --tag-name DS` writes, and with `--pmdtools-compat` they equal PMDtools 0.60 on every record.
+
+### Documentation
+- The roadmap has a versioning policy and a release plan in Semantic Versioning order: 0.4.x, 0.5.0, then 1.0.0-beta, 1.0.0-rc and 1.0.0 ([#123](https://github.com/dpatel511/pmdshodh/pull/123), [#124](https://github.com/dpatel511/pmdshodh/pull/124); docs/roadmap.md).
+- Before release, all 17 real BAMs at hand were run through every subcommand, and through its options (on the first 2M reads of the large BAMs; roadmap milestone 20). No bug was found. Speed findings are open as [#119](https://github.com/dpatel511/pmdshodh/issues/119)–[#121](https://github.com/dpatel511/pmdshodh/issues/121).
 
 ## [0.3.5] - 2026-12-03
 
@@ -253,7 +269,8 @@ First release.
 - `score -o -` writes to stdout; it used to create a file named `-`.
 - `--pmdtools-compat` now also reproduces PMDtools 0.60 for lowercase reference bases in MD (never counted as C or G) and for reverse-strand reads whose MD contains characters PMDtools drops when reverse-complementing (e.g. lowercase `n`). Default scoring is unchanged; both are listed as departures in docs/design.md.
 
-[Unreleased]: https://github.com/dpatel511/pmdshodh/compare/v0.3.5...HEAD
+[Unreleased]: https://github.com/dpatel511/pmdshodh/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/dpatel511/pmdshodh/compare/v0.3.5...v0.4.0
 [0.3.5]: https://github.com/dpatel511/pmdshodh/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/dpatel511/pmdshodh/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/dpatel511/pmdshodh/compare/v0.3.2...v0.3.3
