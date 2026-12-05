@@ -11,7 +11,6 @@ use std::sync::Arc;
 use noodles::cram;
 use noodles::fasta;
 use noodles::sam;
-use noodles::sam::alignment::RecordBuf;
 use rayon::prelude::*;
 
 pub struct Reader {
@@ -197,52 +196,52 @@ pub fn reference_sequence_id(container: &cram::io::reader::Container) -> Option<
     digits[..end].parse().ok()
 }
 
-/// Decoded records in input order, with each mapped record's reference window (alignment start,
-/// CIGAR reference span; uppercase) back to back in `bases`.
-#[derive(Default)]
-pub struct Decoded {
-    pub records: Vec<RecordBuf>,
-    pub bases: Vec<u8>,
-    pub windows: Vec<Option<Range<usize>>>,
-}
-
-/// Decode containers and cut their records' reference windows on the pool, in input order.
-pub fn decode(
+/// Decode containers on the pool and pass their records to `each`, one container per task, with
+/// each record's reference window (alignment start, CIGAR reference span; uppercase; `None` if
+/// unmapped) and that container's state, made by `new`. The states come back in input order.
+///
+/// Records are handled where they are decoded, so a container's decoded records need not be kept
+/// or copied (#121). Only the first `limit` records of all the containers are passed to `each`;
+/// the rest are still decoded and their windows checked.
+pub fn decode<S: Send>(
     containers: &[cram::io::reader::Container],
+    limit: usize,
     repository: &fasta::Repository,
     header: &sam::Header,
-) -> io::Result<Decoded> {
-    let parts: Vec<io::Result<Decoded>> = containers
-        .par_iter()
-        .map(|c| decode_container(c, repository, header))
+    new: impl Fn() -> S + Sync,
+    each: impl Fn(&mut S, &dyn sam::alignment::Record, Option<&[u8]>) -> io::Result<()> + Sync,
+) -> io::Result<Vec<S>> {
+    let mut first = 0;
+    let tasks: Vec<_> = containers
+        .iter()
+        .map(|c| {
+            let passed = limit.saturating_sub(first);
+            first += c.header().record_count();
+            (c, passed)
+        })
         .collect();
-    let mut all = Decoded::default();
-    for part in parts {
-        let part = part?;
-        let offset = all.bases.len();
-        all.bases.extend_from_slice(&part.bases);
-        all.windows.extend(
-            part.windows
-                .into_iter()
-                .map(|w| w.map(|r| r.start + offset..r.end + offset)),
-        );
-        all.records.extend(part.records);
-    }
-    Ok(all)
+    tasks
+        .into_par_iter()
+        .map(|(c, passed)| {
+            let mut state = new();
+            decode_container(c, passed, repository, header, &mut state, &each)?;
+            Ok(state)
+        })
+        .collect()
 }
 
-/// As noodles' `cram::io::BufReader` decodes a container, plus the windows.
-fn decode_container(
+/// As noodles' `cram::io::BufReader` decodes a container, passing the first `passed` records on.
+fn decode_container<S>(
     container: &cram::io::reader::Container,
+    passed: usize,
     repository: &fasta::Repository,
     header: &sam::Header,
-) -> io::Result<Decoded> {
+    state: &mut S,
+    each: &impl Fn(&mut S, &dyn sam::alignment::Record, Option<&[u8]>) -> io::Result<()>,
+) -> io::Result<()> {
     let compression_header = container.compression_header()?;
-    let mut out = Decoded {
-        records: Vec::with_capacity(container.header().record_count()),
-        ..Decoded::default()
-    };
     let mut sequence: Option<(usize, Arc<fasta::record::Sequence>)> = None;
+    let mut n = 0;
     for slice in container.slices() {
         let slice = slice?;
         let (core, external) = slice.decode_blocks()?;
@@ -255,23 +254,24 @@ fn decode_container(
         )? {
             // The window comes first: it checks that a mapped read ends within its reference
             // sequence, and converting one that does not panics in noodles (audit finding B9).
-            let window = window(&record, header, repository, &mut sequence, &mut out.bases)?;
-            let record = RecordBuf::try_from_alignment_record(header, &record)?;
-            out.windows.push(window);
-            out.records.push(record);
+            let window = window(&record, header, repository, &mut sequence)?;
+            if n < passed {
+                let bases = window.map(|w| &sequence.as_ref().unwrap().1.as_ref().as_ref()[w]);
+                each(state, &record, bases)?;
+            }
+            n += 1;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
-/// Append a mapped record's reference bases to `bases` and return their range (`None` if
-/// unmapped). `sequence` keeps the last sequence used.
+/// A mapped record's reference bases, as a range of its reference sequence (`None` if unmapped).
+/// `sequence` keeps the last sequence used, and holds the record's.
 fn window(
     record: &impl sam::alignment::Record,
     header: &sam::Header,
     repository: &fasta::Repository,
     sequence: &mut Option<(usize, Arc<fasta::record::Sequence>)>,
-    bases: &mut Vec<u8>,
 ) -> io::Result<Option<Range<usize>>> {
     use sam::alignment::Record;
     if Record::flags(record)?.is_unmapped() {
@@ -305,14 +305,13 @@ fn window(
             bases_of.len()
         )));
     }
-    let at = bases.len();
-    bases.extend_from_slice(&bases_of[from..to]);
-    Ok(Some(at..bases.len()))
+    Ok(Some(from..to))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use noodles::sam::alignment::RecordBuf;
     use noodles::sam::alignment::io::Write as _;
 
     /// A CRAM written by noodles with one container of reads on the second of two sequences.
@@ -355,18 +354,37 @@ mod tests {
         let containers = reader.read_containers(4).unwrap();
         assert_eq!(containers.len(), 1);
         assert_eq!(reference_sequence_id(&containers[0]), Some(1));
-        let decoded = decode(&containers, &repository, &header).unwrap();
+        let decode = |limit: usize| {
+            let states = decode(
+                &containers,
+                limit,
+                &repository,
+                &header,
+                Vec::new,
+                |state, record, window| {
+                    let record = RecordBuf::try_from_alignment_record(&header, record)?;
+                    state.push((record, window.map(<[u8]>::to_vec)));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            states.into_iter().flatten().collect::<Vec<_>>()
+        };
+        let decoded = decode(usize::MAX);
         let names = |r: &[RecordBuf]| {
             r.iter()
                 .map(|r| r.name().map(|n| n.to_string()))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(&decoded.records), names(&records));
-        assert_eq!(decoded.records[1].sequence(), records[1].sequence());
+        let got: Vec<RecordBuf> = decoded.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(names(&got), names(&records));
+        assert_eq!(got[1].sequence(), records[1].sequence());
         // Windows: c2 from position 2 (10M, 10 bases) and from position 5 (4M1D6M, 11 bases).
-        let window = |i: usize| &decoded.bases[decoded.windows[i].clone().unwrap()];
-        assert_eq!(window(0), b"TGCAACGTTG");
-        assert_eq!(window(1), b"AACGTTGCAAC");
+        assert_eq!(decoded[0].1.as_deref(), Some(&b"TGCAACGTTG"[..]));
+        assert_eq!(decoded[1].1.as_deref(), Some(&b"AACGTTGCAAC"[..]));
+        // Only the first `limit` records are passed on.
+        assert_eq!(decode(1).len(), 1);
+        assert!(decode(0).is_empty());
         // After the end-of-file container, nothing more is read (a second read would fail).
         assert!(reader.read_containers(4).unwrap().is_empty());
         assert!(reader.read_containers(4).unwrap().is_empty());
