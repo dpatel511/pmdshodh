@@ -704,6 +704,9 @@ const BATCH: usize = 10_000;
 /// while one pool thread reads the next and consumes the oldest. That thread does all serial work
 /// (reading, consuming, writing) and runs other pool jobs (scoring, BGZF) while it waits. Batches are consumed in input
 /// order, so output and summary are the same as the sequential loop used with one thread.
+///
+/// CRAM records reach `on_scored` whole only if they were scored and `full_record` is true for
+/// their score; others keep only their name and flags (see [`Batch::score`]).
 #[allow(clippy::too_many_arguments)]
 fn scan(
     reader: &mut InputReader,
@@ -716,6 +719,7 @@ fn scan(
     max_reads: Option<u64>,
     threads: usize,
     progress: &mut display::Progress,
+    full_record: &(dyn Fn(&ReadScore) -> bool + Sync),
     mut on_scored: impl FnMut(&AlignmentRecord, &ReadScore) -> Result<Option<bool>, Failure> + Send,
 ) -> Result<(), Failure> {
     // Damage tables are only written to the JSON summary; counting them is a quarter of the work.
@@ -728,8 +732,7 @@ fn scan(
                 return Ok(());
             }
             progress.tick(n_read);
-            batch.decode(header)?;
-            let parts = score_batch(&batch, settings, filters, range);
+            let parts = batch.score(header, settings, filters, range, full_record)?;
             let first = n_read - batch.len() as u64;
             consume_batch(&batch.records, &parts, first, summary, &mut on_scored)?;
         }
@@ -741,9 +744,7 @@ fn scan(
         let spawn = |mut batch: Batch| {
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             s.spawn(move |_| {
-                let parts = batch
-                    .decode(header)
-                    .map(|()| score_batch(&batch, settings, filters, range));
+                let parts = batch.score(header, settings, filters, range, full_record);
                 let _ = tx.send((batch, parts));
             });
             rx
@@ -805,8 +806,16 @@ struct Batch {
     /// All windows back to back; `windows[i]` is record `i`'s range in it.
     bases: Vec<u8>,
     windows: Vec<Option<std::ops::Range<usize>>>,
-    /// CRAM containers still to decode into `records`, `bases` and `windows`.
+    /// CRAM containers still to decode into `records` (and score; their windows are not kept).
     cram: Option<CramBatch>,
+}
+
+/// One CRAM container, decoded and scored ([`Batch::score`]).
+struct CramPart {
+    records: Vec<AlignmentRecord>,
+    outcomes: Vec<Result<Outcome, String>>,
+    damage: Option<DamageCounts>,
+    pattern: PatternCounts,
 }
 
 /// CRAM containers read on the serial thread and decoded with the batch's scoring, on the pool,
@@ -832,10 +841,24 @@ impl Batch {
         self.len() == 0
     }
 
-    /// Decode CRAM containers, if any (on the pool).
-    fn decode(&mut self, header: &noodles::sam::Header) -> Result<(), Failure> {
+    /// Score the batch (on the pool).
+    ///
+    /// CRAM containers are decoded and scored together, one container per task, so a decoded
+    /// record need not be kept for scoring, nor its reference window copied (#121). A record is
+    /// kept whole only if it was scored and `full_record` is true for its score (for `filter`, a
+    /// read it writes); otherwise only its name and flags, which counting it and naming it in
+    /// errors use. Scores, counts and errors are those of scoring the whole records.
+    fn score(
+        &mut self,
+        header: &noodles::sam::Header,
+        settings: &Settings,
+        filters: &ReadFilters,
+        range: Option<usize>,
+        full_record: &(dyn Fn(&ReadScore) -> bool + Sync),
+    ) -> Result<Scored, Failure> {
+        use noodles::sam::alignment::RecordBuf;
         let Some(c) = self.cram.take() else {
-            return Ok(());
+            return Ok(score_batch(self, settings, filters, range));
         };
         let error = |e: io::Error| {
             Failure::Input(format!(
@@ -849,18 +872,38 @@ impl Batch {
                 .unwrap_or_else(|| Err(io::Error::other("M5 check stopped")))
                 .map_err(error)?;
         }
-        let decoded =
-            pmdshodh::cram::decode(&c.containers, &c.repository, header).map_err(error)?;
-        self.bases = decoded.bases;
-        self.windows = decoded.windows;
-        self.windows.truncate(c.keep);
-        self.records = decoded
-            .records
-            .into_iter()
-            .take(c.keep)
-            .map(AlignmentRecord::Cram)
-            .collect();
-        Ok(())
+        let new = || CramPart {
+            records: Vec::new(),
+            outcomes: Vec::new(),
+            damage: range.map(DamageCounts::new),
+            pattern: PatternCounts::default(),
+        };
+        let each = |part: &mut CramPart,
+                    record: &dyn noodles::sam::alignment::Record,
+                    window: Option<&[u8]>| {
+            let (damage, pattern) = (part.damage.as_mut(), Some(&mut part.pattern));
+            let outcome = process(record, settings, filters, window, damage, pattern);
+            let whole = matches!(&outcome, Ok(Outcome::Scored { score, .. }) if full_record(score));
+            let record = if whole {
+                RecordBuf::try_from_alignment_record(header, record)?
+            } else {
+                let mut kept = RecordBuf::default();
+                *kept.name_mut() = record.name().map(ToOwned::to_owned);
+                *kept.flags_mut() = record.flags()?;
+                kept
+            };
+            part.records.push(AlignmentRecord::Cram(record));
+            part.outcomes.push(outcome);
+            Ok(())
+        };
+        let parts = pmdshodh::cram::decode(&c.containers, c.keep, &c.repository, header, new, each)
+            .map_err(error)?;
+        let mut scored = Vec::with_capacity(parts.len());
+        for part in parts {
+            self.records.extend(part.records);
+            scored.push((part.outcomes, part.damage, part.pattern));
+        }
+        Ok(scored)
     }
 
     fn window(&self, i: usize) -> Option<&[u8]> {
@@ -1341,6 +1384,7 @@ fn run_score(args: &ScoreArgs) -> Result<(), Failure> {
         None,
         args.model.threads,
         &mut progress,
+        &|_| false,
         |record, s| {
             let name = record
                 .name()
@@ -1413,6 +1457,7 @@ fn run_damage(args: &DamageArgs) -> Result<(), Failure> {
         args.max_reads,
         args.model.threads,
         &mut progress,
+        &|_| false,
         |_, _| Ok(None),
     )?;
     let fin = Finish {
@@ -1829,6 +1874,13 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
     // Encodes tagged BAM records for BAM output (see encode_tagged).
     let mut encoder = noodles::bam::io::Writer::from(Vec::new());
     let mut summary = Summary::new(args.summary.range);
+    let keep = |score: &ReadScore| {
+        !compat_keeps_none
+            && args.threshold.is_none_or(|t| score.pmds >= t)
+            && args
+                .upper_threshold
+                .is_none_or(|u| score.pmds < u && (score.n_sites > 0 || settings.pmdtools_compat))
+    };
     scan(
         &mut reader,
         &header,
@@ -1840,13 +1892,9 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
         None,
         args.model.threads,
         &mut progress,
+        &keep,
         |record, score| {
-            let keep = !compat_keeps_none
-                && args.threshold.is_none_or(|t| score.pmds >= t)
-                && args.upper_threshold.is_none_or(|u| {
-                    score.pmds < u && (score.n_sites > 0 || settings.pmdtools_compat)
-                });
-            if !keep {
+            if !keep(score) {
                 return Ok(Some(false));
             }
             // score and damage read SAM without a header (`samtools view | ...`); a kept record
