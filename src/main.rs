@@ -1482,6 +1482,49 @@ fn run_report(args: &ReportArgs) -> Result<(), Failure> {
 }
 
 /// Format a score as PMDtools --writesamfield does: Python's str(round(x, 3)).
+/// `filter --tag` for a BAM record written as BAM (#120). noodles' BAM writer copies a BAM
+/// record's CIGAR, sequence, quality scores and data as bytes, but copying the record to a
+/// `RecordBuf` to set the tag decoded and re-encoded every field, on the one thread that writes.
+/// Here the record is encoded as read and the tag field is appended to its data, with which a BAM
+/// record ends (no `CG` field follows: the caller leaves out CIGARs too long for BAM). The result
+/// is the encoded record, block size first. None for a record that is not BAM or already has the
+/// tag; the caller then sets it through a `RecordBuf`, which replaces the field where it is.
+fn encode_tagged<'e>(
+    encoder: &'e mut noodles::bam::io::Writer<Vec<u8>>,
+    header: &noodles::sam::Header,
+    record: &AlignmentRecord,
+    tag: noodles::sam::alignment::record::data::field::Tag,
+    tag_name: TagName,
+    pmds: f64,
+) -> io::Result<Option<&'e [u8]>> {
+    use noodles::sam::alignment::io::Write as _;
+    let AlignmentRecord::Bam(bam) = record else {
+        return Ok(None);
+    };
+    if bam.data().get(&tag).is_some() {
+        return Ok(None);
+    }
+    encoder.get_mut().clear();
+    encoder.write_alignment_record(header, record)?;
+    let out = encoder.get_mut();
+    out.extend_from_slice(tag.as_ref());
+    match tag_name {
+        TagName::Pm => {
+            out.push(b'f');
+            out.extend_from_slice(&(pmds as f32).to_le_bytes());
+        }
+        TagName::Ds => {
+            out.push(b'Z');
+            out.extend_from_slice(pmdtools_ds_text(pmds).as_bytes());
+            out.push(0);
+        }
+    }
+    let block_size =
+        u32::try_from(out.len() - 4).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    out[..4].copy_from_slice(&block_size.to_le_bytes());
+    Ok(Some(out))
+}
+
 fn pmdtools_ds_text(x: f64) -> String {
     let mut s = format!("{x:.3}");
     while s.ends_with('0') && !s.ends_with(".0") {
@@ -1783,6 +1826,8 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
         TagName::Pm => Tag::new(b'p', b'm'),
         TagName::Ds => Tag::new(b'D', b'S'),
     };
+    // Encodes tagged BAM records for BAM output (see encode_tagged).
+    let mut encoder = noodles::bam::io::Writer::from(Vec::new());
     let mut summary = Summary::new(args.summary.range);
     scan(
         &mut reader,
@@ -1813,7 +1858,21 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
             // BAM keeps a CIGAR of more than 65,535 operations in a CG tag. Written as read, such
             // a record got the writer's CG tag besides the one in its data: two CG tags.
             let long_cigar = record.cigar().len() > usize::from(u16::MAX);
-            if args.tag || long_cigar {
+            if args.tag
+                && !long_cigar
+                && let OutWriter::Bam(w) = &mut writer
+                && let Some(encoded) = encode_tagged(
+                    &mut encoder,
+                    &header,
+                    record,
+                    tag,
+                    args.tag_name,
+                    score.pmds,
+                )
+                .map_err(&write_err)?
+            {
+                w.get_mut().write_all(encoded).map_err(&write_err)?;
+            } else if args.tag || long_cigar {
                 let mut buf = RecordBuf::try_from_alignment_record(&header, record)
                     .map_err(|e| Failure::Input(format!("cannot copy record: {e}")))?;
                 if long_cigar {

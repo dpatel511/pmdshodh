@@ -128,6 +128,57 @@ fn kept_records_are_unchanged_apart_from_the_score_tag() {
     assert!(!outputs.is_empty());
 }
 
+/// #120: with BAM input and output, `--tag` appends the tag to each record as read instead of
+/// copying the record to a RecordBuf. The records are byte for byte those written through a
+/// RecordBuf (from SAM input), for both tag names, and also when the input records already have
+/// the tag (which goes through a RecordBuf, replacing it where it is).
+#[test]
+fn tagged_bam_records_are_those_written_through_a_record_buf() {
+    let dir = tmp_dir("filter_tag_bam");
+    let sam = data("reads_random.sam");
+    let sam = sam.to_str().unwrap();
+    let path = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let ok = |args: &[&str]| {
+        let o = run(args);
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    };
+    let records = |p: &str| -> Vec<noodles::bam::Record> {
+        let mut reader = noodles::bam::io::reader::Builder
+            .build_from_path(p)
+            .unwrap();
+        reader.read_header().unwrap();
+        reader.records().map(Result::unwrap).collect()
+    };
+    let bam = path("all.bam");
+    ok(&["filter", "--quiet", "-t", "-1000", sam, "-o", &bam]);
+    let n = records(&bam).len();
+    assert!(n > 900, "{n} records");
+    for tag in ["pm", "DS"] {
+        let filter = |input: &str, out: &str, threads: &str| {
+            let args = ["filter", "--quiet", "-@", threads, "-t", "-1000", "--tag"];
+            ok(&[&args[..], &["--tag-name", tag, input, "-o", out]].concat());
+        };
+        let want = path(&format!("{tag}_from_sam.bam"));
+        filter(sam, &want, "1");
+        let want = records(&want);
+        assert_eq!(want.len(), n);
+        for threads in ["1", "2"] {
+            let (tagged, again) = (
+                path(&format!("{tag}_{threads}.bam")),
+                path(&format!("{tag}_{threads}_again.bam")),
+            );
+            filter(&bam, &tagged, threads);
+            assert!(records(&tagged) == want, "{tag}, -@ {threads}");
+            filter(&tagged, &again, threads);
+            assert!(records(&again) == want, "{tag} again, -@ {threads}");
+        }
+    }
+}
+
 #[test]
 fn output_header_gains_one_pg_line() {
     let dir = tmp_dir("filter_pg");
