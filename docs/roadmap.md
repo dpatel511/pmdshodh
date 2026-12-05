@@ -1,4 +1,4 @@
-# Roadmap — agreed 2026-11-11, release plan proposed 2026-12-05
+# Roadmap — agreed 2026-11-11, versioning and release plan agreed 2026-12-05
 
 **Positioning (narrowed 2026-11-15): the maintained per-read damage filter.**
 - **Scores:** the same as PMDtools, plus documented fixes.
@@ -46,7 +46,7 @@ Each milestone ends with passing tests and, where a claim is made, measured evid
 | 19 | **User docs** | A short user guide and a "migrating from PMDtools" page: each PMDtools option and its pmdshodh equivalent, and the ss threshold scale (PMDtools 3 ≈ default 1.6 on two mtDNA libraries). design.md and features.md are marked as dated design records. **Done 2026-12-03** ([#100](https://github.com/dpatel511/pmdshodh/issues/100), PR #109) | Both pages linked from the README |
 | 20 | **Real-data audit before release** (2026-12-04) | Every sample on hand (17 BAMs, 2,284 to 57.4M reads; ds and ss; untreated, half and full UDG; one with 17.3M `@SQ` lines) through every subcommand and option, in default and compat mode: count invariants, threads, reruns, old against new build, input and output formats, aliases, error cases; the existing real-data checks rerun; speed and memory by thread count and option. No comparison with other tools (that is milestone 9). Section B ran on the first 2M reads of the large BAMs and left out the 17.3M-`@SQ` one; `-r` checks were skipped for two BAMs with no matching reference on hand. **Done 2026-12-05:** 3,415 of 3,416 checks passed; the one failure was the harness (two `samtools view` runs on the 17.3M-`@SQ` header exhausted memory) and passed when rerun alone. No pmdshodh bug was found; the #110–#113 fixes halve time and memory on the 17.3M-`@SQ` BAM. Speed findings opened as [#119](https://github.com/dpatel511/pmdshodh/issues/119)–[#121](https://github.com/dpatel511/pmdshodh/issues/121), a check-script bug as [#122](https://github.com/dpatel511/pmdshodh/issues/122). The harness and raw results are kept locally | Findings opened as issues, one at a time |
 
-## Versioning (proposed 2026-12-05)
+## Versioning (agreed 2026-12-05)
 
 pmdshodh follows [Semantic Versioning 2.0.0](https://semver.org/). Each release takes the next number after the last one: the next patch, the next minor or the next major, with no number skipped. The table below gives content in order, not fixed patch numbers, so an urgent fix can take the next patch number at any time.
 
@@ -70,7 +70,7 @@ The status word in the README and the PyPI classifier follow the version: alpha 
 
 **JSON `format_version`** is numbered apart from the program version. #102 freezes it with a compatibility policy; from then on it changes only in a minor release (before 1.0.0), in a new beta, or in a major release.
 
-## Release plan (proposed 2026-12-05; replaces the plan agreed 2026-12-03)
+## Release plan (agreed 2026-12-05; replaces the plan agreed 2026-12-03)
 
 The 2026-12-03 plan went from 0.4.0 to "beta", a status rather than a version, and then to 1.0. Here every step is a release number, in SemVer order.
 
