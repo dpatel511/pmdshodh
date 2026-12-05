@@ -6,6 +6,9 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+### Changed
+- CRAM input looks up each reference sequence in the FASTA index by name instead of scanning the index for it ([#118](https://github.com/dpatel511/pmdshodh/issues/118)). On a CRAM with 2 million reference sequences, `score -r` on 2,000 reads spread over 2,000 of them took 6–7 s instead of 18–21 s. Scores, outputs and messages are unchanged.
+
 ## [0.4.0] - 2026-12-05
 
 Options and checks for choosing reads and thresholds, faster reading of BAM headers with many reference sequences, user docs, and a frozen JSON run summary (`format_version` 5, with a compatibility policy).
