@@ -9,6 +9,7 @@ Changes to the JSON run summary are listed with its `format_version`.
 ### Changed
 - CRAM input looks up each reference sequence in the FASTA index by name instead of scanning the index for it ([#118](https://github.com/dpatel511/pmdshodh/issues/118)). On a CRAM with 2 million reference sequences, `score -r` on 2,000 reads spread over 2,000 of them took 6–7 s instead of 18–21 s. Scores, outputs and messages are unchanged.
 - `filter --tag` from BAM to BAM adds the tag to each kept record as read, instead of copying the record to set it, which took about 2 µs per record on one thread ([#120](https://github.com/dpatel511/pmdshodh/issues/120)). On a BAM with 14.5 million reads (5.3 million kept at `-t 3`), `filter --tag -@ 8` took 8–12 s instead of 19–21 s, about as long as without the tag, and the bamdam recipe (`-t -9999 --tag --tag-name DS`) took 22 s instead of 42 s. The output is byte for byte the same.
+- CRAM input is scored as each container is decoded, and only the reads `filter` writes are kept whole ([#121](https://github.com/dpatel511/pmdshodh/issues/121)). Before, every decoded read was copied, with its reference bases, and held until its batch was scored. On a CRAM of 14 million reads, `score -r` took 134 s instead of 156 s with one thread and 32 s instead of 50 s with eight, and peaked at 0.96 GB instead of 1.26 GB with eight and 1.43 GB instead of 1.86 GB with sixteen. Outputs, summaries and messages are unchanged. Most of the remaining cost of CRAM input is in decoding its compressed blocks, in noodles.
 
 ## [0.4.0] - 2026-12-05
 
