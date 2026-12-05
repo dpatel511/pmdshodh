@@ -6,6 +6,10 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-05
+
+Faster CRAM input and faster `filter --tag`, from the real-data audit before 0.4.0 (roadmap milestone 20). Outputs are unchanged from 0.4.0: scores, kept reads, headers apart from `@PG`, and JSON summaries apart from the version.
+
 ### Changed
 - CRAM input looks up each reference sequence in the FASTA index by name instead of scanning the index for it ([#118](https://github.com/dpatel511/pmdshodh/issues/118)). On a CRAM with 2 million reference sequences, `score -r` on 2,000 reads spread over 2,000 of them took 6–7 s instead of 18–21 s. Scores, outputs and messages are unchanged.
 - `filter --tag` from BAM to BAM adds the tag to each kept record as read, instead of copying the record to set it, which took about 2 µs per record on one thread ([#120](https://github.com/dpatel511/pmdshodh/issues/120)). On a BAM with 14.5 million reads (5.3 million kept at `-t 3`), `filter --tag -@ 8` took 8–12 s instead of 19–21 s, about as long as without the tag, and the bamdam recipe (`-t -9999 --tag --tag-name DS`) took 22 s instead of 42 s. The output is byte for byte the same.
@@ -274,7 +278,8 @@ First release.
 - `score -o -` writes to stdout; it used to create a file named `-`.
 - `--pmdtools-compat` now also reproduces PMDtools 0.60 for lowercase reference bases in MD (never counted as C or G) and for reverse-strand reads whose MD contains characters PMDtools drops when reverse-complementing (e.g. lowercase `n`). Default scoring is unchanged; both are listed as departures in docs/design.md.
 
-[Unreleased]: https://github.com/dpatel511/pmdshodh/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/dpatel511/pmdshodh/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/dpatel511/pmdshodh/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/dpatel511/pmdshodh/compare/v0.3.5...v0.4.0
 [0.3.5]: https://github.com/dpatel511/pmdshodh/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/dpatel511/pmdshodh/compare/v0.3.3...v0.3.4
