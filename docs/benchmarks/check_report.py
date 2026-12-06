@@ -10,6 +10,9 @@ import re
 import sys
 
 TOL = 0.0005  # values are printed with 3 decimals of a percent
+# A rate exactly halfway between two printed values (19/8000 = 0.2375%) is off by TOL plus float
+# error (#122); this allows for that error, far below the 0.001 a wrong printed value is off by.
+EPS = 1e-9
 
 checks = {"PASS": 0, "FAIL": 0}
 
@@ -33,7 +36,7 @@ def same(got, want):
     for g, w in zip(got, want):
         if (g is None) != (w is None):
             return False
-        if g is not None and abs(g - w) > TOL:
+        if g is not None and abs(g - w) > TOL + EPS:
             return False
     return True
 
