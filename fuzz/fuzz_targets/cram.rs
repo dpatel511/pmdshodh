@@ -94,11 +94,7 @@ fuzz_target!(|data: &[u8]| {
         let Ok((repository, _md5_checks)) = reference.cram_batch(&header, &ids) else {
             return;
         };
-        let Ok(decoded) = decode(&containers, &repository, &header) else {
-            return;
-        };
-        for (record, window) in decoded.records.iter().zip(&decoded.windows) {
-            let window = window.clone().map(|r| &decoded.bases[r]);
+        let score = |_: &mut (), record: &dyn noodles::sam::alignment::Record, window: Option<&[u8]>| {
             for pmdtools_compat in [false, true] {
                 let settings = Settings {
                     library: Library::DoubleStranded,
@@ -109,6 +105,10 @@ fuzz_target!(|data: &[u8]| {
                 };
                 check(process(record, &settings, &filters, window, None, None));
             }
+            Ok(())
+        };
+        if decode(&containers, usize::MAX, 0, &repository, &header, || (), score).is_err() {
+            return;
         }
     }
 });

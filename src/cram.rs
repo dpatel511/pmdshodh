@@ -201,65 +201,96 @@ pub fn reference_sequence_id(container: &cram::io::reader::Container) -> Option<
 /// unmapped) and that container's state, made by `new`. The states come back in input order.
 ///
 /// Records are handled where they are decoded, so a container's decoded records need not be kept
-/// or copied (#121). Only the first `limit` records of all the containers are passed to `each`;
-/// the rest are still decoded and their windows checked.
+/// or copied (#121). Only the first `limit` records of all the containers are decoded and passed
+/// to `each` (#133). `first` counts the records before these containers; errors name the record
+/// (`record N (read NAME): …`), or the container if no single record is at fault.
 pub fn decode<S: Send>(
     containers: &[cram::io::reader::Container],
     limit: usize,
+    first: u64,
     repository: &fasta::Repository,
     header: &sam::Header,
     new: impl Fn() -> S + Sync,
     each: impl Fn(&mut S, &dyn sam::alignment::Record, Option<&[u8]>) -> io::Result<()> + Sync,
 ) -> io::Result<Vec<S>> {
-    let mut first = 0;
+    let mut before = 0;
     let tasks: Vec<_> = containers
         .iter()
         .map(|c| {
-            let passed = limit.saturating_sub(first);
-            first += c.header().record_count();
-            (c, passed)
+            let passed = limit.saturating_sub(before);
+            let task = (c, passed, first + before as u64);
+            before += c.header().record_count();
+            task
         })
         .collect();
     tasks
         .into_par_iter()
-        .map(|(c, passed)| {
+        .map(|(c, passed, first)| {
             let mut state = new();
-            decode_container(c, passed, repository, header, &mut state, &each)?;
+            decode_container(c, passed, first, repository, header, &mut state, &each)?;
             Ok(state)
         })
         .collect()
 }
 
-/// As noodles' `cram::io::BufReader` decodes a container, passing the first `passed` records on.
+/// As noodles' `cram::io::BufReader` decodes a container, passing the first `passed` records on
+/// and decoding no further. `first` counts the records before the container.
 fn decode_container<S>(
     container: &cram::io::reader::Container,
     passed: usize,
+    first: u64,
     repository: &fasta::Repository,
     header: &sam::Header,
     state: &mut S,
     each: &impl Fn(&mut S, &dyn sam::alignment::Record, Option<&[u8]>) -> io::Result<()>,
 ) -> io::Result<()> {
-    let compression_header = container.compression_header()?;
+    if passed == 0 {
+        return Ok(());
+    }
+    let in_container = |e: io::Error| {
+        let count = container.header().record_count() as u64;
+        io::Error::new(
+            e.kind(),
+            format!(
+                "CRAM container of records {} to {}: {e}",
+                first + 1,
+                first + count
+            ),
+        )
+    };
+    let compression_header = container.compression_header().map_err(in_container)?;
     let mut sequence: Option<(usize, Arc<fasta::record::Sequence>)> = None;
     let mut n = 0;
     for slice in container.slices() {
-        let slice = slice?;
-        let (core, external) = slice.decode_blocks()?;
-        for record in slice.records(
-            repository.clone(),
-            header,
-            &compression_header,
-            &core,
-            &external,
-        )? {
-            // The window comes first: it checks that a mapped read ends within its reference
-            // sequence, and converting one that does not panics in noodles (audit finding B9).
-            let window = window(&record, header, repository, &mut sequence)?;
-            if n < passed {
-                let bases = window.map(|w| &sequence.as_ref().unwrap().1.as_ref().as_ref()[w]);
-                each(state, &record, bases)?;
+        let slice = slice.map_err(in_container)?;
+        let (core, external) = slice.decode_blocks().map_err(in_container)?;
+        let records = slice
+            .records(
+                repository.clone(),
+                header,
+                &compression_header,
+                &core,
+                &external,
+            )
+            .map_err(in_container)?;
+        for record in records {
+            if n == passed {
+                return Ok(());
             }
             n += 1;
+            let in_record = |e: io::Error| {
+                use sam::alignment::Record;
+                let name = Record::name(&record).map_or_else(|| "*".into(), |n| n.to_string());
+                io::Error::new(
+                    e.kind(),
+                    format!("record {} (read {name}): {e}", first + n as u64),
+                )
+            };
+            // The window comes first: it checks that a mapped read ends within its reference
+            // sequence, and converting one that does not panics in noodles (audit finding B9).
+            let window = window(&record, header, repository, &mut sequence).map_err(in_record)?;
+            let bases = window.map(|w| &sequence.as_ref().unwrap().1.as_ref().as_ref()[w]);
+            each(state, &record, bases).map_err(in_record)?;
         }
     }
     Ok(())
@@ -299,9 +330,8 @@ fn window(
     let bases_of = sequence.as_ref().unwrap().1.as_ref().as_ref();
     let (from, to) = (usize::from(start) - 1, usize::from(start) - 1 + span);
     if to > bases_of.len() {
-        let read = Record::name(record).map_or_else(|| "*".into(), |n| n.to_string());
         return Err(invalid(format!(
-            "read {read}: alignment ends at {to} but reference sequence {name} has {} bases",
+            "alignment ends at {to} but reference sequence {name} has {} bases",
             bases_of.len()
         )));
     }
@@ -358,6 +388,7 @@ mod tests {
             let states = decode(
                 &containers,
                 limit,
+                0,
                 &repository,
                 &header,
                 Vec::new,
