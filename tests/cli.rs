@@ -2501,6 +2501,62 @@ fn output_equal_to_input_or_another_output_is_rejected() {
     assert!(o.status.success(), "{}", stderr(&o));
 }
 
+/// `--summary -` was let through when the main output also went to standard output: filter's BAM
+/// followed by the JSON could not be read back, and score printed the TSV then the JSON, exit 0
+/// (#136). Both are refused before any reading.
+#[test]
+fn summary_and_main_output_cannot_both_go_to_stdout() {
+    let input = data("pairs.sam");
+    let reference = data("pairs.fa");
+    for args in [
+        vec!["filter", "-t", "3", "-r", s(&reference), s(&input)],
+        vec!["score", "-r", s(&reference), s(&input)],
+    ] {
+        for out in [&["-o", "-"][..], &[]] {
+            if args[0] == "filter" && out.is_empty() {
+                continue; // filter's -o is required
+            }
+            let args: Vec<&str> = args
+                .iter()
+                .chain(out)
+                .chain(&["--summary", "-"])
+                .copied()
+                .collect();
+            let o = run(&args);
+            assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
+            assert!(
+                stderr(&o).contains("given for two outputs"),
+                "{args:?}: {}",
+                stderr(&o)
+            );
+            assert!(o.stdout.is_empty(), "{args:?}");
+        }
+    }
+    // The summary alone on standard output is fine.
+    let dir = tmp_dir("summary_on_stdout");
+    for (sub, out) in [("filter", "out.bam"), ("score", "out.tsv")] {
+        let out = dir.join(out);
+        let mut args = vec![
+            sub,
+            "--quiet",
+            "-r",
+            s(&reference),
+            s(&input),
+            "-o",
+            s(&out),
+        ];
+        if sub == "filter" {
+            args.extend(["-t", "3"]);
+        }
+        args.extend(["--summary", "-"]);
+        let o = run(&args);
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+        let json: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert!(json["command"].as_str().unwrap().contains(sub));
+        assert!(out.exists());
+    }
+}
+
 /// An argument that is not valid Unicode (here a file name) made pmdshodh panic while recording
 /// the command line, with exit 101, after the whole scan for score and damage (#134). It is now
 /// recorded with U+FFFD in place of the invalid byte.
@@ -2811,6 +2867,53 @@ fn kept_reads_naming_references_missing_from_the_header_are_input_errors() {
             let o = run(&args);
             assert!(o.status.success(), "{args:?}: {}", stderr(&o));
         }
+    }
+}
+
+/// filter reported a kept record whose field scoring never reads could not be encoded as a failure
+/// to write the output, with exit 1, or as "cannot copy record" with --tag; neither named the read
+/// (#137). It is now an input error naming the read, with no output left behind.
+#[test]
+fn kept_records_that_cannot_be_encoded_are_input_errors() {
+    let dir = tmp_dir("unencodable_record");
+    let head = "@HD\tVN:1.6\n@SQ\tSN:c\tLN:100\n";
+    let out_bam = dir.join("out.bam");
+    let out_sam = dir.join("out.sam");
+    for (tlen, field) in [
+        ("0", "\tNM:i:x"),
+        ("0", "\tXY:Q:1"),
+        ("0", "\tNM:i:99999999999"),
+        ("x", ""),
+    ] {
+        let sam = dir.join("in.sam");
+        fs::write(
+            &sam,
+            format!(
+                "{head}r0\t0\tc\t1\t37\t4M\t*\t0\t0\tTAAC\tIIII\tMD:Z:0C3\n\
+                 r1\t0\tc\t1\t37\t4M\t*\t0\t{tlen}\tTAAC\tIIII\tMD:Z:0C3{field}\n"
+            ),
+        )
+        .unwrap();
+        let o = run(&["score", "--quiet", s(&sam)]);
+        assert!(o.status.success(), "{field}: {}", stderr(&o));
+        for out in [&out_bam, &out_sam] {
+            for tag in [&[][..], &["--tag"]] {
+                let mut args = vec!["filter", "-t", "-100", s(&sam), "-o", s(out)];
+                args.extend(tag);
+                let o = run(&args);
+                assert_eq!(o.status.code(), Some(2), "{args:?} {field}: {}", stderr(&o));
+                assert!(
+                    stderr(&o).starts_with("pmdshodh: error: read r1: "),
+                    "{args:?} {field}: {}",
+                    stderr(&o)
+                );
+                assert!(!out.exists(), "{args:?} {field}");
+            }
+        }
+        // Not kept, not written: no error.
+        let none = dir.join("none.bam");
+        let o = run(&["filter", "--quiet", "-t", "100", s(&sam), "-o", s(&none)]);
+        assert!(o.status.success(), "{field}: {}", stderr(&o));
     }
 }
 
