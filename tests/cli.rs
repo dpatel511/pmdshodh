@@ -2510,7 +2510,13 @@ fn non_unicode_arguments_are_recorded_lossily() {
     use std::os::unix::ffi::OsStrExt;
     let dir = tmp_dir("non_unicode_argument");
     let input = dir.join(std::ffi::OsStr::from_bytes(b"\xff.sam"));
-    fs::copy(data("reads_random.sam"), &input).unwrap();
+    let copied = fs::copy(data("reads_random.sam"), &input);
+    // macOS (APFS) refuses file names that are not valid UTF-8 ("Illegal byte sequence"), so no
+    // such file can be named there; Linux file systems take any bytes.
+    if cfg!(target_os = "macos") && copied.is_err() {
+        return;
+    }
+    copied.unwrap();
     let summary = dir.join("summary.json");
     let o = Command::new(BIN)
         .args(["score", "--quiet", "-o", "-", "--summary"])
