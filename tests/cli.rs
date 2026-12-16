@@ -2458,6 +2458,129 @@ fn output_equal_to_input_or_another_output_is_rejected() {
         stderr(&o)
     );
     assert!(!out.exists());
+    // The same new file spelled two ways was taken for two files: both outputs went through one
+    // temporary file, and the run failed leaving the summary in it (#135). Also for a relative
+    // path, from the output's directory.
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let out = dir.join("x.tsv");
+    for (a, b) in [
+        (out.clone(), dir.join(".").join("x.tsv")),
+        (dir.join("sub").join("..").join("x.tsv"), out.clone()),
+    ] {
+        let o = run(&["score", s(&input), "-o", s(&a), "--summary", s(&b)]);
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+        assert!(
+            stderr(&o).contains("given for two outputs"),
+            "{}",
+            stderr(&o)
+        );
+        assert!(!out.exists());
+    }
+    let o = Command::new(BIN)
+        .current_dir(&dir)
+        .args(["score", s(&input), "-o", "./x.tsv", "--summary", "x.tsv"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("given for two outputs"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!out.exists());
+    // Different files in one directory are still two outputs.
+    let o = run(&[
+        "score",
+        "--quiet",
+        s(&input),
+        "-o",
+        s(&out),
+        "--summary",
+        s(&dir.join("x.json")),
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+/// An argument that is not valid Unicode (here a file name) made pmdshodh panic while recording
+/// the command line, with exit 101, after the whole scan for score and damage (#134). It is now
+/// recorded with U+FFFD in place of the invalid byte.
+#[cfg(unix)]
+#[test]
+fn non_unicode_arguments_are_recorded_lossily() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tmp_dir("non_unicode_argument");
+    let input = dir.join(std::ffi::OsStr::from_bytes(b"\xff.sam"));
+    let copied = fs::copy(data("reads_random.sam"), &input);
+    // macOS (APFS) refuses file names that are not valid UTF-8 ("Illegal byte sequence"), so no
+    // such file can be named there; Linux file systems take any bytes.
+    if cfg!(target_os = "macos") && copied.is_err() {
+        return;
+    }
+    copied.unwrap();
+    let summary = dir.join("summary.json");
+    let o = Command::new(BIN)
+        .args(["score", "--quiet", "-o", "-", "--summary"])
+        .arg(&summary)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let j: serde_json::Value = serde_json::from_slice(&fs::read(&summary).unwrap()).unwrap();
+    assert!(
+        j["command"].as_str().unwrap().ends_with("\u{fffd}.sam"),
+        "{}",
+        j["command"]
+    );
+    let out = dir.join("out.sam");
+    let o = Command::new(BIN)
+        .args(["filter", "--quiet", "-t", "3", "-o"])
+        .arg(&out)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(pg_command_line(&out).ends_with("\\u{fffd}.sam"));
+}
+
+/// The command line of the last `@PG` line of a SAM file.
+fn pg_command_line(sam: &Path) -> String {
+    let text = fs::read_to_string(sam).unwrap();
+    let pg = text.lines().rfind(|l| l.starts_with("@PG")).unwrap();
+    let cl = pg.split('\t').find_map(|f| f.strip_prefix("CL:")).unwrap();
+    cl.to_string()
+}
+
+/// filter failed with "cannot write out.bam: invalid value" (exit 1) for any argument outside
+/// printable ASCII, such as `café.sam`: SAM header values are printable ASCII, and the command
+/// went into `@PG CL` as given. It is written there with `\u{…}` escapes, and in the JSON as
+/// given (#134).
+#[test]
+fn non_ascii_arguments_are_escaped_in_the_pg_line() {
+    let dir = tmp_dir("non_ascii_argument");
+    let input = dir.join("café.sam");
+    fs::copy(data("reads_random.sam"), &input).unwrap();
+    let (out, summary) = (dir.join("out.sam"), dir.join("summary.json"));
+    let o = run(&[
+        "filter",
+        "--quiet",
+        "-t",
+        "3",
+        s(&input),
+        "-o",
+        s(&out),
+        "--summary",
+        s(&summary),
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let cl = pg_command_line(&out);
+    assert!(cl.contains("caf\\u{e9}.sam"), "{cl}");
+    assert!(cl.bytes().all(|b| (b' '..=b'~').contains(&b)), "{cl}");
+    let j: serde_json::Value = serde_json::from_slice(&fs::read(&summary).unwrap()).unwrap();
+    assert!(
+        j["command"].as_str().unwrap().contains("café.sam"),
+        "{}",
+        j["command"]
+    );
 }
 
 /// Writing under a temporary name and renaming replaced a symlink output with a regular file

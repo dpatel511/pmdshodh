@@ -10,6 +10,10 @@ Changes to the JSON run summary are listed with its `format_version`.
 - CRAM input: a container with no records no longer ends the input ([#132](https://github.com/dpatel511/pmdshodh/issues/132)). With one thread, the reads after such a container were never read, and the run still exited 0; with more threads they were read. Containers with no records are now read past.
 - CRAM input with `-n`: no container past the limit is read, and records past it are not decoded ([#133](https://github.com/dpatel511/pmdshodh/issues/133)). Before, a problem past the limit, such as a read running past the end of its reference sequence or a sequence failing its `M5` check, could fail the run, depending on `-@`. Errors now name the failing record, as for SAM and BAM (`record 2 (read over): …`), or the container or reference sequence, instead of a range of records that also depended on `-@`.
 - The CRAM fuzz target compiles again; it still used the decoding API from before 0.4.1.
+- Arguments outside printable ASCII ([#134](https://github.com/dpatel511/pmdshodh/issues/134)):
+  - An argument that is not valid Unicode, such as a file name in another encoding, made pmdshodh panic (exit 101). For `score` and `damage` this happened after the whole scan. It is now recorded with U+FFFD in place of the invalid bytes.
+  - `filter` failed with "invalid value" (exit 1) for any argument outside printable ASCII, even a valid one such as `café.sam`, because SAM header values are printable ASCII. `@PG CL` now writes such characters as `\u{…}` escapes (`caf\u{e9}.sam`), and the JSON `command` keeps them as given.
+- Two outputs naming the same new file in different ways, such as `-o ./x.tsv --summary x.tsv`, are refused like two outputs naming it the same way ([#135](https://github.com/dpatel511/pmdshodh/issues/135)). Before, both were written through one temporary file, and the run failed leaving the summary in `x.tsv`.
 
 ## [0.4.1] - 2026-12-05
 
