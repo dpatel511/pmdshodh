@@ -860,13 +860,9 @@ impl Batch {
         let Some(c) = self.cram.take() else {
             return Ok(score_batch(self, settings, filters, range));
         };
-        let error = |e: io::Error| {
-            Failure::Input(format!(
-                "CRAM records {} to {}: {e}",
-                c.first + 1,
-                c.first + c.keep as u64
-            ))
-        };
+        // Errors name the record or container (decoding) or the reference sequence (M5 checks), not
+        // the batch, which depends on the thread count (#133).
+        let error = |e: io::Error| Failure::Input(e.to_string());
         for check in c.checks.into_inner().unwrap() {
             pmdshodh::bgzf::wait_for(&check)
                 .unwrap_or_else(|| Err(io::Error::other("M5 check stopped")))
@@ -896,8 +892,16 @@ impl Batch {
             part.outcomes.push(outcome);
             Ok(())
         };
-        let parts = pmdshodh::cram::decode(&c.containers, c.keep, &c.repository, header, new, each)
-            .map_err(error)?;
+        let parts = pmdshodh::cram::decode(
+            &c.containers,
+            c.keep,
+            c.first,
+            &c.repository,
+            header,
+            new,
+            each,
+        )
+        .map_err(error)?;
         let mut scored = Vec::with_capacity(parts.len());
         for part in parts {
             self.records.extend(part.records);
@@ -956,7 +960,10 @@ fn read_batch(
 }
 
 /// Read one CRAM container per pool thread and load their reference sequences; they are decoded
-/// on the pool (`Batch::decode`). Records are counted from the container headers.
+/// on the pool (`Batch::score`). Records are counted from the container headers.
+///
+/// No container is read past `max_reads` (#133), and containers with no records are read past
+/// until one has records or the input ends (#132), so an empty batch is the end of the input.
 fn read_cram_batch(
     reader: &mut pmdshodh::cram::Reader,
     header: &noodles::sam::Header,
@@ -964,7 +971,6 @@ fn read_cram_batch(
     max_reads: Option<u64>,
     n_read: &mut u64,
 ) -> Result<Batch, Failure> {
-    let error = |e: io::Error| Failure::Input(format!("CRAM records after record {n_read}: {e}"));
     let mut batch = Batch {
         records: Vec::new(),
         bases: Vec::new(),
@@ -974,9 +980,24 @@ fn read_cram_batch(
     if max_reads.is_some_and(|m| *n_read >= m) {
         return Ok(batch);
     }
-    let containers = reader
-        .read_containers(rayon::current_num_threads())
-        .map_err(error)?;
+    let room = max_reads.map(|m| m - *n_read);
+    let mut containers = Vec::new();
+    let mut records = 0u64;
+    while (containers.len() < rayon::current_num_threads() || records == 0)
+        && room.is_none_or(|r| records < r)
+    {
+        let read = reader.read_containers(1).map_err(|e| {
+            Failure::Input(format!(
+                "CRAM container after record {}: {e}",
+                *n_read + records
+            ))
+        })?;
+        let Some(container) = read.into_iter().next() else {
+            break;
+        };
+        records += container.header().record_count() as u64;
+        containers.push(container);
+    }
     let ids: Vec<usize> = containers
         .iter()
         .filter_map(pmdshodh::cram::reference_sequence_id)
@@ -985,12 +1006,8 @@ fn read_cram_batch(
         .as_mut()
         .expect("CRAM input is opened with -r")
         .cram_batch(header, &ids)
-        .map_err(error)?;
-    let records: u64 = containers
-        .iter()
-        .map(|c| c.header().record_count() as u64)
-        .sum();
-    let keep = max_reads.map_or(records, |m| records.min(m - *n_read));
+        .map_err(|e| Failure::Input(format!("reference for the CRAM input: {e}")))?;
+    let keep = room.map_or(records, |r| records.min(r));
     if keep > 0 {
         batch.cram = Some(CramBatch {
             containers,

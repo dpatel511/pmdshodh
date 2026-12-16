@@ -6,6 +6,11 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+### Fixed
+- CRAM input: a container with no records no longer ends the input ([#132](https://github.com/dpatel511/pmdshodh/issues/132)). With one thread, the reads after such a container were never read, and the run still exited 0; with more threads they were read. Containers with no records are now read past.
+- CRAM input with `-n`: no container past the limit is read, and records past it are not decoded ([#133](https://github.com/dpatel511/pmdshodh/issues/133)). Before, a problem past the limit, such as a read running past the end of its reference sequence or a sequence failing its `M5` check, could fail the run, depending on `-@`. Errors now name the failing record, as for SAM and BAM (`record 2 (read over): …`), or the container or reference sequence, instead of a range of records that also depended on `-@`.
+- The CRAM fuzz target compiles again; it still used the decoding API from before 0.4.1.
+
 ## [0.4.1] - 2026-12-05
 
 Faster CRAM input and faster `filter --tag`, from the real-data audit before 0.4.0 (roadmap milestone 20). Outputs are unchanged from 0.4.0: scores, kept reads, headers apart from `@PG`, and JSON summaries apart from the version.

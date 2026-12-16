@@ -2029,12 +2029,26 @@ fn cram_read_past_its_reference_end_is_an_input_error() {
     for threads in ["1", "2"] {
         let o = run(&["score", "-@", threads, "-r", s(&fa), s(&cram)]);
         assert_eq!(o.status.code(), Some(2), "-@ {threads}: {}", stderr(&o));
-        let err = stderr(&o);
-        assert!(
-            err.contains("over") && err.contains("ends at 24") && err.contains("has 20 bases"),
-            "-@ {threads}: {err}"
+        // The same message as for SAM and BAM, naming the record (#133).
+        assert_eq!(
+            stderr(&o),
+            "pmdshodh: error: record 2 (read over): alignment ends at 24 but reference sequence c \
+             has 20 bases\n",
+            "-@ {threads}"
         );
-        assert!(!err.contains("panicked"), "{err}");
+        // Records past -n are not decoded (#133).
+        let o = run(&[
+            "damage",
+            "--quiet",
+            "-@",
+            threads,
+            "-n",
+            "1",
+            "-r",
+            s(&fa),
+            s(&cram),
+        ]);
+        assert!(o.status.success(), "-@ {threads}: {}", stderr(&o));
     }
     let out = dir.join("kept.bam");
     let o = run(&["filter", "-t", "0", "-r", s(&fa), s(&cram), "-o", s(&out)]);
@@ -2044,6 +2058,187 @@ fn cram_read_past_its_reference_end_is_an_input_error() {
         0,
         "no output or temporary file"
     );
+}
+
+/// An ITF8 integer (CRAM 3 §2.3) at `*o`.
+fn itf8(b: &[u8], o: &mut usize) -> u32 {
+    let extra = b[*o].leading_ones().min(4) as usize;
+    let mut n = u32::from(b[*o]) & (0xff >> (extra + 1));
+    for i in 1..=extra {
+        n = if i == 4 {
+            n << 4 | u32::from(b[*o + i] & 0x0f)
+        } else {
+            n << 8 | u32::from(b[*o + i])
+        };
+    }
+    *o += 1 + extra;
+    n
+}
+
+/// The container at `o`: where its header ends, where it ends, and its landmarks (CRAM 3 §7.3).
+fn cram_container(b: &[u8], mut o: usize) -> (usize, usize, Vec<usize>) {
+    let len = i32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+    o += 4;
+    for _ in 0..4 {
+        itf8(b, &mut o); // reference sequence ID, start, span, records
+    }
+    for _ in 0..2 {
+        o += 1 + b[o].leading_ones() as usize; // LTF8 record counter, bases
+    }
+    itf8(b, &mut o); // blocks
+    let landmarks = (0..itf8(b, &mut o))
+        .map(|_| itf8(b, &mut o) as usize)
+        .collect();
+    o += 4; // CRC-32
+    (o, o + len, landmarks)
+}
+
+/// A CRAM with one container per group of reads (each group written by noodles as its own CRAM,
+/// whose data container is spliced in), and, if `empty`, a container with no records (a valid one:
+/// unmapped, with a compression header block and a correct checksum) after the header container.
+/// The reads are on `c1` and `c2` of `fa`.
+fn multi_container_cram(fa: &Path, groups: &[&[(&str, &str, usize)]], empty: bool) -> Vec<u8> {
+    use noodles::sam::alignment::io::Write as _;
+    let seqs: Vec<String> = fs::read_to_string(fa)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with('>'))
+        .map(String::from)
+        .collect();
+    let record = |name: &str, seq: &str| {
+        let definition = noodles::fasta::record::Definition::new(name, None);
+        noodles::fasta::Record::new(definition, seq.as_bytes().to_vec().into())
+    };
+    let repository =
+        noodles::fasta::Repository::new(vec![record("c1", &seqs[0]), record("c2", &seqs[1])]);
+    let head = format!(
+        "@HD\tVN:1.6\n@SQ\tSN:c1\tLN:{}\n@SQ\tSN:c2\tLN:{}\n",
+        seqs[0].len(),
+        seqs[1].len()
+    );
+    let mut out = Vec::new();
+    let mut eof = Vec::new();
+    for (k, group) in groups.iter().enumerate() {
+        let mut text = head.clone();
+        for &(name, rname, pos) in *group {
+            let seq = &seqs[usize::from(rname == "c2")][pos - 1..pos + 9];
+            text.push_str(&format!(
+                "{name}\t0\t{rname}\t{pos}\t60\t10M\t*\t0\t0\t{seq}\tIIIIIIIIII\n"
+            ));
+        }
+        let mut r = noodles::sam::io::Reader::new(text.as_bytes());
+        let header = r.read_header().unwrap();
+        let mut w = noodles::cram::io::writer::Builder::default()
+            .set_reference_sequence_repository(repository.clone())
+            .build_from_writer(Vec::new());
+        w.write_header(&header).unwrap();
+        for record in r.record_bufs(&header) {
+            w.write_alignment_record(&header, &record.unwrap()).unwrap();
+        }
+        w.try_finish(&header).unwrap();
+        let b = w.into_inner();
+        let (_, header_end, _) = cram_container(&b, 26);
+        let (body, data_end, landmarks) = cram_container(&b, header_end);
+        assert_eq!(
+            b.len() - data_end,
+            38,
+            "one data container, then end-of-file"
+        );
+        if k == 0 {
+            out.extend_from_slice(&b[..header_end]);
+            if empty {
+                // Reference sequence -1 (ITF8 0xFFFFFFFF), start 0, span 0, 0 records, counter 0,
+                // 0 bases, 1 block, no landmarks; the block is the data container's compression
+                // header.
+                let block = &b[body..body + landmarks[0]];
+                let mut h = (block.len() as i32).to_le_bytes().to_vec();
+                h.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0x0f, 0, 0, 0, 0, 0, 1, 0]);
+                h.extend_from_slice(&zlib_rs::crc32::crc32(0, &h).to_le_bytes());
+                out.extend_from_slice(&h);
+                out.extend_from_slice(block);
+            }
+            eof = b[data_end..].to_vec();
+        }
+        out.extend_from_slice(&b[header_end..data_end]);
+    }
+    out.extend_from_slice(&eof);
+    out
+}
+
+/// CRAM input read the same with any thread count (#132, #133): a container with no records does
+/// not end the input at -@ 1; -n reads no container past the limit, so what lies beyond it (here
+/// a reference sequence that fails its M5 check) cannot fail the run; and errors name what failed,
+/// not the thread-dependent batch of containers.
+#[test]
+fn cram_containers_are_read_the_same_with_any_thread_count() {
+    let dir = tmp_dir("cram_containers");
+    let c1 = "ACGTACGTTGCAACGTACGTTGCAACGTAC";
+    let c2 = "TTGCAACGTTGCAACGTTGCAACGTTGCAA";
+    let fasta = |name: &str, c2: &str| {
+        let fa = dir.join(name);
+        fs::write(&fa, format!(">c1\n{c1}\n>c2\n{c2}\n")).unwrap();
+        fs::write(
+            dir.join(format!("{name}.fai")),
+            "c1\t30\t4\t30\t31\nc2\t30\t39\t30\t31\n",
+        )
+        .unwrap();
+        fa
+    };
+    let good = fasta("good.fa", c2);
+    // c2 with one base changed: the same length, but not the sequence the CRAM's M5 names.
+    let bad = fasta("bad.fa", &format!("G{}", &c2[1..]));
+    let groups: [&[(&str, &str, usize)]; 3] = [
+        &[("a1", "c1", 1), ("a2", "c1", 5), ("a3", "c1", 9)],
+        &[("b1", "c1", 13), ("b2", "c1", 17)],
+        &[("d1", "c2", 1), ("d2", "c2", 11)],
+    ];
+    let cram = dir.join("multi.cram");
+    let empty = dir.join("empty.cram");
+    fs::write(&cram, multi_container_cram(&good, &groups, false)).unwrap();
+    fs::write(&empty, multi_container_cram(&good, &groups, true)).unwrap();
+    let names = |o: &Output| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .skip(1)
+            .map(|l| l.split('\t').next().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let all = ["a1", "a2", "a3", "b1", "b2", "d1", "d2"];
+    for threads in ["1", "2", "4"] {
+        for input in [&cram, &empty] {
+            let o = run(&["score", "--quiet", "-@", threads, "-r", s(&good), s(input)]);
+            assert!(o.status.success(), "-@ {threads}: {}", stderr(&o));
+            assert_eq!(names(&o), all, "-@ {threads} {}", input.display());
+            // The bad sequence is in the third container, after read 5.
+            for n in ["1", "3", "4", "5"] {
+                let o = run(&[
+                    "damage",
+                    "--quiet",
+                    "-@",
+                    threads,
+                    "-n",
+                    n,
+                    "-r",
+                    s(&bad),
+                    s(input),
+                ]);
+                assert!(o.status.success(), "-@ {threads} -n {n}: {}", stderr(&o));
+                let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+                for count in ["input", "scored"] {
+                    assert_eq!(j["reads"][count].to_string(), n, "-@ {threads} -n {n}");
+                }
+            }
+            let o = run(&["score", "--quiet", "-@", threads, "-r", s(&bad), s(input)]);
+            assert_eq!(o.status.code(), Some(2), "-@ {threads}");
+            let err = stderr(&o);
+            assert!(
+                err.starts_with(
+                    "pmdshodh: error: reference sequence c2 does not match the CRAM header's M5"
+                ),
+                "-@ {threads}: {err}"
+            );
+        }
+    }
 }
 
 /// `score -o FILE` leaves no file when the run fails part-way, as filter does; a gzip (not BGZF)
