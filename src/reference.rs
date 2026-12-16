@@ -1,13 +1,15 @@
 //! Reference FASTA access for `-r` (docs/design.md §11).
 //!
-//! Sequences are read through the FASTA index (`.fai`, plus `.gzi` for bgzip) in fixed-size
-//! blocks kept in a small least-recently-used cache. Memory stays bounded for sorted and unsorted
-//! input, and no whole chromosome or genome is loaded.
+//! Sequences are read through the FASTA index (`.fai`, plus `.gzi` for bgzip) in small fixed-size
+//! blocks kept in a cache of bounded size. Memory stays bounded for sorted and unsorted input, and
+//! no whole chromosome or genome is loaded. Blocks are small because unsorted input misses the
+//! cache on nearly every read once the reference is larger than the cache, and each miss reads a
+//! whole block (#139).
 //!
 //! CRAM decoding is the exception: noodles needs each reference sequence whole, so
 //! [`Reference::cram_batch`] loads whole sequences and clears them as the input moves on.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -18,9 +20,9 @@ use noodles::core::Region;
 use noodles::fasta;
 
 /// Bases per cached block.
-const BLOCK: usize = 1 << 20;
+const BLOCK: usize = 1 << 12;
 /// Blocks kept (64 MiB of sequence).
-const CACHED_BLOCKS: usize = 64;
+const CACHED_BLOCKS: usize = (64 << 20) / BLOCK;
 
 pub struct Reference {
     reader: fasta::io::IndexedReader<fasta::io::BufReader<File>>,
@@ -28,9 +30,13 @@ pub struct Reference {
     sequences: Vec<(String, usize)>,
     /// Sequence index by name, shared with the CRAM loaders (#118).
     ids: Arc<Ids>,
-    blocks: HashMap<(usize, usize), Vec<u8>>,
-    /// Cached block keys, least recently used first.
-    order: VecDeque<(usize, usize)>,
+    /// Slot of each cached block, by (sequence index, block number).
+    blocks: HashMap<(usize, usize), usize>,
+    slots: Vec<Slot>,
+    /// Most blocks kept: [`CACHED_BLOCKS`], fewer in tests.
+    capacity: usize,
+    /// Next slot to look at for eviction.
+    hand: usize,
     /// Set when decoding CRAM.
     cram: Option<CramCache>,
 }
@@ -53,6 +59,15 @@ struct CramCache {
 }
 
 type Staged = Arc<Mutex<Option<(Vec<u8>, Vec<u8>)>>>;
+
+/// A cached block. `used` is set on each use and cleared as the eviction hand passes: a block is
+/// evicted when the hand finds it unused since its last pass (the clock algorithm, an
+/// approximation of least recently used in constant time per use).
+struct Slot {
+    key: (usize, usize),
+    bases: Vec<u8>,
+    used: bool,
+}
 
 /// Reads whole sequences, uppercased as htslib does when it decodes CRAM. Otherwise read bases
 /// copied from a soft-masked reference would come out in lowercase.
@@ -285,7 +300,9 @@ impl Reference {
             sequences,
             ids: Arc::new(ids),
             blocks: HashMap::new(),
-            order: VecDeque::new(),
+            slots: Vec::new(),
+            capacity: CACHED_BLOCKS,
+            hand: 0,
             cram: None,
         })
     }
@@ -423,24 +440,37 @@ impl Reference {
 
     fn block(&mut self, id: usize, block: usize) -> io::Result<&[u8]> {
         let key = (id, block);
-        if self.blocks.contains_key(&key) {
-            if let Some(i) = self.order.iter().position(|k| *k == key) {
-                self.order.remove(i);
-            }
-        } else {
-            if self.order.len() == CACHED_BLOCKS {
-                let oldest = self.order.pop_front().unwrap();
-                self.blocks.remove(&oldest);
-            }
-            let seq_len = self.sequences[id].1;
-            let first = block * BLOCK;
-            let last = ((block + 1) * BLOCK).min(seq_len);
-            let record = self.reader.index().as_ref()[id].clone();
-            let bases = read_checked(self.reader.get_mut(), &record, first, last - first)?;
-            self.blocks.insert(key, bases);
+        if let Some(&i) = self.blocks.get(&key) {
+            self.slots[i].used = true;
+            return Ok(&self.slots[i].bases);
         }
-        self.order.push_back(key);
-        Ok(&self.blocks[&key])
+        let seq_len = self.sequences[id].1;
+        let first = block * BLOCK;
+        let last = ((block + 1) * BLOCK).min(seq_len);
+        let record = &self.reader.index().as_ref()[id];
+        let record = record.clone();
+        let bases = read_checked(self.reader.get_mut(), &record, first, last - first)?;
+        let slot = Slot {
+            key,
+            bases,
+            used: true,
+        };
+        let i = if self.slots.len() < self.capacity {
+            self.slots.push(slot);
+            self.slots.len() - 1
+        } else {
+            while self.slots[self.hand].used {
+                self.slots[self.hand].used = false;
+                self.hand = (self.hand + 1) % self.capacity;
+            }
+            let i = self.hand;
+            self.hand = (i + 1) % self.capacity;
+            self.blocks.remove(&self.slots[i].key);
+            self.slots[i] = slot;
+            i
+        };
+        self.blocks.insert(key, i);
+        Ok(&self.slots[i].bases)
     }
 }
 
@@ -463,6 +493,30 @@ mod tests {
         let mut w = fasta::fai::io::Writer::new(File::create(dir.join("ref.fa.fai")).unwrap());
         w.write_index(&index).unwrap();
         (path, seq)
+    }
+
+    /// Unsorted fetches over more blocks than the cache holds: every fetch gives the right bases,
+    /// and no more blocks are kept than the cache's capacity.
+    #[test]
+    fn cache_evicts_blocks_and_keeps_its_bound() {
+        let dir = std::env::temp_dir().join("pmdshodh_reference_evict_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, seq) = fasta(&dir);
+        let mut r = Reference::open(&path).unwrap();
+        r.capacity = 2;
+        let mut state = 12345u64;
+        for _ in 0..500 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let start = (state >> 33) as usize % (seq.len() - 200);
+            let len = (state >> 20) as usize % 200;
+            let mut out = Vec::new();
+            r.fetch("c1", start, len, &mut out).unwrap();
+            assert_eq!(out, &seq[start..start + len], "{start} {len}");
+            assert!(r.slots.len() <= 2 && r.blocks.len() == r.slots.len());
+            assert!(r.blocks.iter().all(|(key, &i)| r.slots[i].key == *key));
+        }
     }
 
     #[test]

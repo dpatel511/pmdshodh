@@ -2828,6 +2828,33 @@ fn zero_byte_input_is_an_error() {
     assert!(o.stdout.is_empty());
 }
 
+/// With -r, a read with N in its CIGAR had its whole reference span fetched before it was skipped
+/// as unsupported_cigar, so spliced reads could take gigabytes (#140), and one running past the
+/// end of its reference sequence was an input error. It is now skipped without its reference
+/// bases, as it is without -r.
+#[test]
+fn reads_with_n_are_skipped_without_their_reference_bases() {
+    let dir = tmp_dir("n_cigar_reference");
+    let sam = dir.join("in.sam");
+    fs::write(
+        &sam,
+        "@SQ\tSN:c1\tLN:300\n\
+         n1\t0\tc1\t250\t60\t5M1000N5M\t*\t0\t0\tAAAGCCGTGC\tIIIIIIIIII\tMD:Z:10\n\
+         p1\t0\tc1\t21\t60\t5M2P5M\t*\t0\t0\tAAAGCCGTGC\tIIIIIIIIII\tMD:Z:10\n",
+    )
+    .unwrap();
+    let reference = data("pairs.fa");
+    for args in [
+        vec!["damage", "-r", s(&reference), s(&sam)],
+        vec!["damage", s(&sam)],
+    ] {
+        let o = run(&args);
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+        let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(j["reads"]["skipped"]["unsupported_cigar"], 2, "{args:?}");
+    }
+}
+
 /// filter failed late on a kept read naming a reference the header lacks, as "cannot write output:
 /// invalid reference sequence name" with exit 1. It is now an input error naming the read. score
 /// and damage still read such SAM (`samtools view in.bam | pmdshodh score -`, as with PMDtools).
