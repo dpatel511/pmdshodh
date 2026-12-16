@@ -1242,8 +1242,30 @@ fn init_threads(threads: usize) -> Result<(), Failure> {
         .map_err(|e| Failure::Runtime(format!("cannot start threads: {e}")))
 }
 
+/// The command as given, for the JSON `command`. Arguments that are not valid Unicode (a file name
+/// in another encoding) are shown with U+FFFD in place of their invalid bytes; `std::env::args`
+/// panicked on them (#134).
 fn command_line() -> String {
-    std::env::args().collect::<Vec<_>>().join(" ")
+    std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The command for `@PG CL`. SAM header values are printable ASCII, so other characters (a file
+/// name such as `café.sam`, a tab) are written as `\u{…}` escapes; writing them made `filter` fail
+/// with "invalid value" (#134).
+fn pg_command_line() -> String {
+    command_line()
+        .chars()
+        .map(|c| {
+            if (' '..='~').contains(&c) {
+                c.to_string()
+            } else {
+                c.escape_unicode().to_string()
+            }
+        })
+        .collect()
 }
 
 /// Write JSON to an output opened before the run, and commit it.
@@ -1779,6 +1801,20 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether two paths, which need not exist yet, name the same place: the same file name in the same
+/// directory, however the directory is spelled (`./x` and `x`, `d/../x` and `x`; #135).
+fn same_place(a: &Path, b: &Path) -> bool {
+    fn place(p: &Path) -> Option<PathBuf> {
+        let dir = p.parent().filter(|d| !d.as_os_str().is_empty());
+        Some(
+            std::fs::canonicalize(dir.unwrap_or(Path::new(".")))
+                .ok()?
+                .join(p.file_name()?),
+        )
+    }
+    a == b || place(a).is_some_and(|pa| place(b) == Some(pa))
+}
+
 /// Refuse to write over the input or the reference, or two outputs to one file: renaming the
 /// output into place would silently replace the file being read.
 fn check_outputs(
@@ -1803,7 +1839,7 @@ fn check_outputs(
         }
         if outputs[i + 1..]
             .iter()
-            .any(|later| same_file(out, later) || (out == later && !is_special(out)))
+            .any(|later| same_file(out, later) || (same_place(out, later) && !is_special(out)))
         {
             return Err(Failure::Input(format!(
                 "{} is given for two outputs",
@@ -1864,7 +1900,7 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
     let program = Map::<sam::header::record::value::map::Program>::builder()
         .insert(pg::NAME, "pmdshodh")
         .insert(pg::VERSION, env!("CARGO_PKG_VERSION"))
-        .insert(pg::COMMAND_LINE, command_line())
+        .insert(pg::COMMAND_LINE, pg_command_line())
         .build()
         .map_err(|e| Failure::Runtime(format!("cannot build @PG line: {e}")))?;
     header
