@@ -6,6 +6,10 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-17
+
+Bug fixes from the audit after 0.4.1 (GitHub milestone 0.4.2). Outputs for valid input are unchanged from 0.4.1: scores, kept reads, headers apart from `@PG`, and JSON summaries apart from the version. Some input that was accepted, made pmdshodh panic, or failed with the wrong exit code or message is now an input error that says what is wrong. Two commands that exited 0 are now refused: `--summary -` with the main output also on standard output (`score` without `-o`), and two outputs naming one new file in different ways.
+
 ### Fixed
 - CRAM input: a container with no records no longer ends the input ([#132](https://github.com/dpatel511/pmdshodh/issues/132)). With one thread, the reads after such a container were never read, and the run still exited 0; with more threads they were read. Containers with no records are now read past.
 - CRAM input with `-n`: no container past the limit is read, and records past it are not decoded ([#133](https://github.com/dpatel511/pmdshodh/issues/133)). Before, a problem past the limit, such as a read running past the end of its reference sequence or a sequence failing its `M5` check, could fail the run, depending on `-@`. Errors now name the failing record, as for SAM and BAM (`record 2 (read over): …`), or the container or reference sequence, instead of a range of records that also depended on `-@`.
@@ -292,7 +296,8 @@ First release.
 - `score -o -` writes to stdout; it used to create a file named `-`.
 - `--pmdtools-compat` now also reproduces PMDtools 0.60 for lowercase reference bases in MD (never counted as C or G) and for reverse-strand reads whose MD contains characters PMDtools drops when reverse-complementing (e.g. lowercase `n`). Default scoring is unchanged; both are listed as departures in docs/design.md.
 
-[Unreleased]: https://github.com/dpatel511/pmdshodh/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/dpatel511/pmdshodh/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/dpatel511/pmdshodh/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/dpatel511/pmdshodh/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/dpatel511/pmdshodh/compare/v0.3.5...v0.4.0
 [0.3.5]: https://github.com/dpatel511/pmdshodh/compare/v0.3.4...v0.3.5
