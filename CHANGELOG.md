@@ -8,7 +8,7 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [0.4.2] - 2026-12-17
 
-Bug fixes from the audit after 0.4.1 (GitHub milestone 0.4.2). Outputs for valid input are unchanged from 0.4.1: scores, kept reads, headers apart from `@PG`, and JSON summaries apart from the version. Some input that was accepted, made pmdshodh panic, or failed with the wrong exit code or message is now an input error that says what is wrong. Two commands that exited 0 are now refused: `--summary -` with the main output also on standard output (`score` without `-o`), and two outputs naming one new file in different ways.
+Bug fixes from the audit after 0.4.1 (GitHub milestone 0.4.2). Outputs for valid input are unchanged from 0.4.1: scores, kept reads, headers apart from `@PG`, and JSON summaries apart from the version. Some input that was accepted, made pmdshodh panic, or failed with the wrong exit code or message is now an input error that says what is wrong. One use that exited 0 is now refused: `--summary -` with the main output also on standard output, as for `score --summary -` without `-o`.
 
 ### Fixed
 - CRAM input: a container with no records no longer ends the input ([#132](https://github.com/dpatel511/pmdshodh/issues/132)). With one thread, the reads after such a container were never read, and the run still exited 0; with more threads they were read. Containers with no records are now read past.
