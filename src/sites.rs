@@ -320,18 +320,21 @@ struct MdCursor<'a> {
 }
 
 impl MdCursor<'_> {
-    fn read_number(&mut self) -> Option<usize> {
+    /// A run of matching bases, if MD has a number here. A number too large to read is an error:
+    /// skipping it would accept the MD tag without its run (#138).
+    fn read_number(&mut self) -> Result<Option<usize>, String> {
         let start = self.pos;
         while self.pos < self.md.len() && self.md[self.pos].is_ascii_digit() {
             self.pos += 1;
         }
         if self.pos == start {
-            return None;
+            return Ok(None);
         }
         std::str::from_utf8(&self.md[start..self.pos])
-            .ok()?
-            .parse()
             .ok()
+            .and_then(|s| s.parse().ok())
+            .map(Some)
+            .ok_or_else(|| "MD has a match count too large to read".into())
     }
 
     /// Next aligned base: `None` if it matches the read, or the reference base if it is a mismatch.
@@ -341,7 +344,7 @@ impl MdCursor<'_> {
                 self.run -= 1;
                 return Ok(None);
             }
-            if let Some(n) = self.read_number() {
+            if let Some(n) = self.read_number()? {
                 self.run = n;
                 continue;
             }
@@ -362,7 +365,7 @@ impl MdCursor<'_> {
         if self.run > 0 {
             return Err("CIGAR has a deletion inside an MD match run".into());
         }
-        while let Some(k) = self.read_number() {
+        while let Some(k) = self.read_number()? {
             if k != 0 {
                 return Err("CIGAR has a deletion where MD has matching bases".into());
             }
@@ -382,7 +385,7 @@ impl MdCursor<'_> {
     /// Everything left in MD must be zero-length matches.
     fn finish(&mut self) -> Result<(), String> {
         while self.run == 0 {
-            match self.read_number() {
+            match self.read_number()? {
                 Some(k) => self.run = k,
                 None => break,
             }
@@ -558,6 +561,9 @@ mod tests {
     fn md_that_contradicts_cigar_is_an_error() {
         assert!(refs("TAAC", &[CigarOp::Match(4)], "0C2").is_err()); // MD too short
         assert!(refs("TAAC", &[CigarOp::Match(4)], "0C4").is_err()); // MD too long
+        // A match count too large to read (#138); it was skipped.
+        assert!(refs("TAAC", &[CigarOp::Match(4)], "3A99999999999999999999999").is_err());
+        assert!(refs("TAAC", &[CigarOp::Match(4)], "4").is_ok());
         assert!(refs("TAAC", &[CigarOp::Match(3)], "0C2").is_err()); // CIGAR vs SEQ length
         assert!(refs("TAAC", &[CigarOp::Match(4)], "0^C3").is_err()); // deletion not in CIGAR
         assert!(refs("TAAC", &[CigarOp::Match(2), CigarOp::Unsupported], "4").is_err());
