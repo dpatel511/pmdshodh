@@ -1394,7 +1394,11 @@ fn run_score(args: &ScoreArgs) -> Result<(), Failure> {
     check_outputs(
         &args.input,
         args.model.reference.as_deref(),
-        &[args.output.as_deref(), args.summary.summary.as_deref()],
+        // Without -o the scores go to standard output.
+        &[
+            Some(args.output.as_deref().unwrap_or(Path::new("-"))),
+            args.summary.summary.as_deref(),
+        ],
     )?;
     let mut progress = display::Progress::new("score", args.quiet);
     let (mut reader, header, mut reference, input_format, missing_sequences) =
@@ -1570,23 +1574,23 @@ fn run_report(args: &ReportArgs) -> Result<(), Failure> {
 /// record's CIGAR, sequence, quality scores and data as bytes, but copying the record to a
 /// `RecordBuf` to set the tag decoded and re-encoded every field, on the one thread that writes.
 /// Here the record is encoded as read and the tag field is appended to its data, with which a BAM
-/// record ends (no `CG` field follows: the caller leaves out CIGARs too long for BAM). The result
-/// is the encoded record, block size first. None for a record that is not BAM or already has the
-/// tag; the caller then sets it through a `RecordBuf`, which replaces the field where it is.
-fn encode_tagged<'e>(
-    encoder: &'e mut noodles::bam::io::Writer<Vec<u8>>,
+/// record ends (no `CG` field follows: the caller leaves out CIGARs too long for BAM). The encoded
+/// record, block size first, is left in `encoder`. False for a record that is not BAM or already
+/// has the tag; the caller then sets it through a `RecordBuf`, which replaces the field where it is.
+fn encode_tagged(
+    encoder: &mut noodles::bam::io::Writer<Vec<u8>>,
     header: &noodles::sam::Header,
     record: &AlignmentRecord,
     tag: noodles::sam::alignment::record::data::field::Tag,
     tag_name: TagName,
     pmds: f64,
-) -> io::Result<Option<&'e [u8]>> {
+) -> io::Result<bool> {
     use noodles::sam::alignment::io::Write as _;
     let AlignmentRecord::Bam(bam) = record else {
-        return Ok(None);
+        return Ok(false);
     };
     if bam.data().get(&tag).is_some() {
-        return Ok(None);
+        return Ok(false);
     }
     encoder.get_mut().clear();
     encoder.write_alignment_record(header, record)?;
@@ -1606,7 +1610,7 @@ fn encode_tagged<'e>(
     let block_size =
         u32::try_from(out.len() - 4).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     out[..4].copy_from_slice(&block_size.to_le_bytes());
-    Ok(Some(out))
+    Ok(true)
 }
 
 fn pmdtools_ds_text(x: f64) -> String {
@@ -1816,12 +1820,19 @@ fn same_place(a: &Path, b: &Path) -> bool {
 }
 
 /// Refuse to write over the input or the reference, or two outputs to one file: renaming the
-/// output into place would silently replace the file being read.
+/// output into place would silently replace the file being read. "-" is standard output, which
+/// also takes only one output: two would be written one after the other into one stream (#136).
 fn check_outputs(
     input: &Path,
     reference: Option<&Path>,
     outputs: &[Option<&Path>],
 ) -> Result<(), Failure> {
+    let to_stdout = outputs.iter().flatten().filter(|p| p.as_os_str() == "-");
+    if to_stdout.count() > 1 {
+        return Err(Failure::Input(
+            "standard output (-) is given for two outputs: write one of them to a file".into(),
+        ));
+    }
     let outputs: Vec<&Path> = outputs
         .iter()
         .flatten()
@@ -1916,7 +1927,7 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
         .as_deref()
         .map(|p| Output::open(Some(p)))
         .transpose()?;
-    let mut writer = OutWriter::new(format, sink, args.model.threads)?;
+    let mut writer = OutWriter::new(format, sink, args.model.threads);
     let write_err = output.write_err();
     writer.write_header(&header).map_err(&write_err)?;
 
@@ -1924,8 +1935,6 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
         TagName::Pm => Tag::new(b'p', b'm'),
         TagName::Ds => Tag::new(b'D', b'S'),
     };
-    // Encodes tagged BAM records for BAM output (see encode_tagged).
-    let mut encoder = noodles::bam::io::Writer::from(Vec::new());
     let mut summary = Summary::new(args.summary.range);
     let keep = |score: &ReadScore| {
         !compat_keeps_none
@@ -1952,30 +1961,27 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
             }
             // score and damage read SAM without a header (`samtools view | ...`); a kept record
             // can only be written if its references are @SQ lines.
-            check_reference_ids(record, &header).map_err(|msg| {
+            let bad = |msg: &dyn std::fmt::Display| {
                 let name = record.name().map_or_else(|| "*".into(), |n| n.to_string());
                 Failure::Input(format!("read {name}: {msg}"))
-            })?;
+            };
+            check_reference_ids(record, &header).map_err(|msg| bad(&msg))?;
+            // A field that scoring does not read can still be one that cannot be written, such as
+            // NM:i:x: an input error naming the read, not a failure to write the output (#137).
+            let encode_err = |e: io::Error| bad(&e);
             // BAM keeps a CIGAR of more than 65,535 operations in a CG tag. Written as read, such
             // a record got the writer's CG tag besides the one in its data: two CG tags.
             let long_cigar = record.cigar().len() > usize::from(u16::MAX);
-            if args.tag
+            let tagged = args.tag
                 && !long_cigar
-                && let OutWriter::Bam(w) = &mut writer
-                && let Some(encoded) = encode_tagged(
-                    &mut encoder,
-                    &header,
-                    record,
-                    tag,
-                    args.tag_name,
-                    score.pmds,
-                )
-                .map_err(&write_err)?
-            {
-                w.get_mut().write_all(encoded).map_err(&write_err)?;
+                && writer
+                    .encode_tagged(&header, record, tag, args.tag_name, score.pmds)
+                    .map_err(encode_err)?;
+            if tagged {
+                // Encoded as read with the tag appended.
             } else if args.tag || long_cigar {
-                let mut buf = RecordBuf::try_from_alignment_record(&header, record)
-                    .map_err(|e| Failure::Input(format!("cannot copy record: {e}")))?;
+                let mut buf =
+                    RecordBuf::try_from_alignment_record(&header, record).map_err(encode_err)?;
                 if long_cigar {
                     buf.data_mut().remove(&Tag::new(b'C', b'G'));
                 }
@@ -1986,14 +1992,15 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
                     };
                     buf.data_mut().insert(tag, value);
                 }
-                writer.write_record(&header, &buf).map_err(&write_err)?;
+                writer.encode(&header, &buf).map_err(encode_err)?;
             } else {
-                writer.write_record(&header, record).map_err(&write_err)?;
+                writer.encode(&header, record).map_err(encode_err)?;
             }
+            writer.write_encoded().map_err(&write_err)?;
             Ok(Some(true))
         },
     )?;
-    writer.finish(&header).map_err(&write_err)?;
+    writer.finish().map_err(&write_err)?;
     drop(writer);
     output.commit()?;
 
@@ -2079,10 +2086,18 @@ fn output_format(
 }
 
 /// Alignment output. BAM goes through pmdshodh's BGZF writer, whose bytes do not depend on the
-/// number of threads.
+/// number of threads. Each record is encoded into a buffer of its own (the second writer) before
+/// it is written, so a record that cannot be encoded is told apart from an output that cannot be
+/// written (#137).
 enum OutWriter {
-    Sam(alignment::io::Writer<BufWriter<Box<dyn Write + Send>>>),
-    Bam(noodles::bam::io::Writer<pmdshodh::bgzf::Writer<Box<dyn Write + Send>>>),
+    Sam(
+        noodles::sam::io::Writer<BufWriter<Box<dyn Write + Send>>>,
+        noodles::sam::io::Writer<Vec<u8>>,
+    ),
+    Bam(
+        noodles::bam::io::Writer<pmdshodh::bgzf::Writer<Box<dyn Write + Send>>>,
+        noodles::bam::io::Writer<Vec<u8>>,
+    ),
 }
 
 impl OutWriter {
@@ -2090,45 +2105,75 @@ impl OutWriter {
         format: noodles_util::alignment::io::Format,
         sink: Box<dyn Write + Send>,
         threads: usize,
-    ) -> Result<Self, Failure> {
+    ) -> Self {
         use noodles_util::alignment::io::Format;
-        Ok(match format {
-            Format::Bam => OutWriter::Bam(noodles::bam::io::Writer::from(
-                pmdshodh::bgzf::Writer::new(sink, threads > 1),
-            )),
-            _ => OutWriter::Sam(
-                alignment::io::writer::Builder::default()
-                    .set_format(format)
-                    .build_from_writer(BufWriter::new(sink))
-                    .map_err(|e| Failure::Runtime(format!("cannot open output: {e}")))?,
+        match format {
+            Format::Bam => OutWriter::Bam(
+                noodles::bam::io::Writer::from(pmdshodh::bgzf::Writer::new(sink, threads > 1)),
+                noodles::bam::io::Writer::from(Vec::new()),
             ),
-        })
+            _ => OutWriter::Sam(
+                noodles::sam::io::Writer::new(BufWriter::new(sink)),
+                noodles::sam::io::Writer::new(Vec::new()),
+            ),
+        }
     }
 
     fn write_header(&mut self, header: &noodles::sam::Header) -> io::Result<()> {
         match self {
-            OutWriter::Sam(w) => w.write_header(header),
-            OutWriter::Bam(w) => w.write_header(header),
+            OutWriter::Sam(w, _) => w.write_header(header),
+            OutWriter::Bam(w, _) => w.write_header(header),
         }
     }
 
-    fn write_record<R: noodles::sam::alignment::Record>(
+    /// Encode a record for `write_encoded`. An error is the record's: nothing is written.
+    fn encode<R: noodles::sam::alignment::Record>(
         &mut self,
         header: &noodles::sam::Header,
         record: &R,
     ) -> io::Result<()> {
         use noodles::sam::alignment::io::Write as _;
         match self {
-            OutWriter::Sam(w) => w.write_record(header, record),
-            OutWriter::Bam(w) => w.write_alignment_record(header, record),
+            OutWriter::Sam(_, e) => {
+                e.get_mut().clear();
+                e.write_alignment_record(header, record)
+            }
+            OutWriter::Bam(_, e) => {
+                e.get_mut().clear();
+                e.write_alignment_record(header, record)
+            }
         }
     }
 
-    fn finish(&mut self, header: &noodles::sam::Header) -> io::Result<()> {
+    /// Encode a BAM record with the score tag appended (see `encode_tagged`). False, with nothing
+    /// encoded, for SAM output or when `encode_tagged` leaves the record to a `RecordBuf`.
+    fn encode_tagged(
+        &mut self,
+        header: &noodles::sam::Header,
+        record: &AlignmentRecord,
+        tag: noodles::sam::alignment::record::data::field::Tag,
+        tag_name: TagName,
+        pmds: f64,
+    ) -> io::Result<bool> {
         match self {
-            OutWriter::Sam(w) => w.finish(header),
+            OutWriter::Sam(..) => Ok(false),
+            OutWriter::Bam(_, e) => encode_tagged(e, header, record, tag, tag_name, pmds),
+        }
+    }
+
+    /// Write the record last encoded.
+    fn write_encoded(&mut self) -> io::Result<()> {
+        match self {
+            OutWriter::Sam(w, e) => w.get_mut().write_all(e.get_ref()),
+            OutWriter::Bam(w, e) => w.get_mut().write_all(e.get_ref()),
+        }
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        match self {
+            OutWriter::Sam(..) => Ok(()),
             // Writes the BGZF end-of-file block and waits for the compression workers.
-            OutWriter::Bam(w) => w.get_mut().finish(),
+            OutWriter::Bam(w, _) => w.get_mut().finish(),
         }
     }
 }
