@@ -2917,6 +2917,93 @@ fn kept_records_that_cannot_be_encoded_are_input_errors() {
     }
 }
 
+/// A match count in MD too large to read was skipped, so the read was scored as if MD ended
+/// there, in both modes (#138). It is now an input error, as an MD running past the CIGAR is.
+#[test]
+fn md_match_counts_too_large_to_read_are_input_errors() {
+    let dir = tmp_dir("md_overflow");
+    let sam = dir.join("in.sam");
+    fs::write(
+        &sam,
+        "@SQ\tSN:c\tLN:100\nr1\t0\tc\t1\t37\t4M\t*\t0\t0\tTAAC\tIIII\tMD:Z:3A99999999999999999999999\n",
+    )
+    .unwrap();
+    for compat in [&[][..], &["--pmdtools-compat"]] {
+        let mut args = vec!["score", s(&sam)];
+        args.extend(compat);
+        let o = run(&args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
+        assert!(
+            stderr(&o).contains("read r1: MD has a match count too large to read"),
+            "{args:?}: {}",
+            stderr(&o)
+        );
+    }
+}
+
+/// Standard input was named "-" in two input errors; elsewhere it is "standard input" (#138).
+#[test]
+fn standard_input_is_named_in_input_errors() {
+    let dir = tmp_dir("stdin_named");
+    let gz = dir.join("reads.sam.gz");
+    fs::write(&gz, [0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0, 0x03]).unwrap();
+    for (input, msg) in [
+        (
+            data("pairs.cram"),
+            "pmdshodh: error: standard input is CRAM, which needs its reference: pass it with -r FILE\n",
+        ),
+        (
+            gz,
+            "pmdshodh: error: standard input is gzip-compressed but not BGZF: recompress it with bgzip\n",
+        ),
+    ] {
+        let o = Command::new(BIN)
+            .args(["score", "-"])
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+        assert_eq!(stderr(&o), msg);
+    }
+}
+
+/// SAM output was flushed for the last time when its writer was dropped, which discards errors:
+/// on a full disk filter exited 0, and a regular file was renamed into place truncated (#154).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failure_to_write_the_end_of_sam_output_is_reported() {
+    let input = data("pairs.sam");
+    let reference = data("pairs.fa");
+    let args = [
+        "filter",
+        "--quiet",
+        "-t",
+        "-100",
+        "-r",
+        s(&reference),
+        s(&input),
+    ];
+    let o = run(&[&args[..], &["--output-format", "sam", "-o", "/dev/full"]].concat());
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("cannot write /dev/full: No space left on device"),
+        "{}",
+        stderr(&o)
+    );
+    let o = Command::new(BIN)
+        .args(args)
+        .args(["--output-format", "sam", "-o", "-"])
+        .stdout(fs::File::create("/dev/full").unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("cannot write standard output: No space left on device"),
+        "{}",
+        stderr(&o)
+    );
+}
+
 /// FASTQ, FASTA and binary data used to be parsed as SAM: "invalid header: invalid record" or
 /// "record 1: unexpected EOL".
 #[test]

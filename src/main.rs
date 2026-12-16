@@ -540,7 +540,7 @@ fn open_alignments(
     use std::io::BufRead;
     let reference_path = model.reference.as_deref();
     let mut reference = open_reference(reference_path)?;
-    let cannot_read = |e: io::Error| Failure::Input(format!("cannot read {}: {e}", path.display()));
+    let cannot_read = |e: io::Error| Failure::Input(format!("cannot read {}: {e}", shown(path)));
     let mut input = io::BufReader::new(open_input(&path.to_path_buf())?);
     let head = input.fill_buf().map_err(cannot_read)?;
     // No bytes at all is not an alignment file (samtools refuses it too); it usually means an
@@ -553,7 +553,7 @@ fn open_alignments(
     if bgzf && head.get(3).is_some_and(|flags| flags & 0x04 == 0) {
         return Err(Failure::Input(format!(
             "{} is gzip-compressed but not BGZF: recompress it with bgzip",
-            path.display()
+            shown(path)
         )));
     }
     let mut source: Box<dyn BufRead + Send> = if bgzf {
@@ -587,7 +587,7 @@ fn open_alignments(
         let (Some(r), Some(p)) = (reference.as_mut(), reference_path) else {
             return Err(Failure::Input(format!(
                 "{} is CRAM, which needs its reference: pass it with -r FILE",
-                path.display()
+                shown(path)
             )));
         };
         let mut reader = pmdshodh::cram::Reader::new(source);
@@ -1569,7 +1569,6 @@ fn run_report(args: &ReportArgs) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Format a score as PMDtools --writesamfield does: Python's str(round(x, 3)).
 /// `filter --tag` for a BAM record written as BAM (#120). noodles' BAM writer copies a BAM
 /// record's CIGAR, sequence, quality scores and data as bytes, but copying the record to a
 /// `RecordBuf` to set the tag decoded and re-encoded every field, on the one thread that writes.
@@ -1613,6 +1612,7 @@ fn encode_tagged(
     Ok(true)
 }
 
+/// Format a score as PMDtools --writesamfield does: Python's str(round(x, 3)).
 fn pmdtools_ds_text(x: f64) -> String {
     let mut s = format!("{x:.3}");
     while s.ends_with('0') && !s.ends_with(".0") {
@@ -2171,7 +2171,8 @@ impl OutWriter {
 
     fn finish(&mut self) -> io::Result<()> {
         match self {
-            OutWriter::Sam(..) => Ok(()),
+            // Dropping the writer would flush what is left and discard any error (#154).
+            OutWriter::Sam(w, _) => w.get_mut().flush(),
             // Writes the BGZF end-of-file block and waits for the compression workers.
             OutWriter::Bam(w, _) => w.get_mut().finish(),
         }
