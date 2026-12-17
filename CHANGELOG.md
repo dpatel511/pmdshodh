@@ -6,6 +6,10 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+### Changed
+- `-r` reads the reference in 4 KiB blocks instead of 1 MiB blocks, so unsorted input no longer reads a whole megabase for nearly every read ([#139](https://github.com/dpatel511/pmdshodh/issues/139)). On the first 2M reads of a horse BAM against equCab2, shuffled with `samtools collate`, `score -@ 1 -r` took 17–18 s instead of 1,581 s; sorted, it took 7 s either way. The cache still holds 64 MiB of sequence. Outputs are unchanged.
+- `-r` no longer reads the reference bases of reads with `N` or `P` in their CIGAR, which are skipped as `unsupported_cigar` ([#140](https://github.com/dpatel511/pmdshodh/issues/140)). An `N` can span a whole intron: on 500 reads of `5M1000000N5M`, `score -r` peaked at 5 MB instead of 495 MB, as without `-r`. Such a read that runs past the end of its reference sequence is now skipped, as it is without `-r`, instead of being an input error. CRAM input is unchanged: its reference sequences are loaded whole anyway.
+
 ## [0.4.2] - 2026-12-17
 
 Bug fixes from the audit after 0.4.1 (GitHub milestone 0.4.2). Outputs for valid input are unchanged from 0.4.1: scores, kept reads, headers apart from `@PG`, and JSON summaries apart from the version. Some input that was accepted, made pmdshodh panic, or failed with the wrong exit code or message is now an input error that says what is wrong. One use that exited 0 is now refused: `--summary -` with the main output also on standard output, as for `score --summary -` without `-o`.

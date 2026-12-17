@@ -1022,14 +1022,23 @@ fn read_cram_batch(
 }
 
 /// Append a mapped record's reference bases (alignment start, CIGAR reference span) to `bases`
-/// and return their range; `None` for an unmapped record.
+/// and return their range; `None` for an unmapped record, or one with `N` or `P` in its CIGAR.
 fn fetch_window(
     reference: &mut Reference,
     header: &noodles::sam::Header,
     record: &AlignmentRecord,
     bases: &mut Vec<u8>,
 ) -> io::Result<Option<std::ops::Range<usize>>> {
+    use noodles::sam::alignment::record::cigar::op::Kind;
     if record.flags()?.is_unmapped() {
+        return Ok(None);
+    }
+    // Scoring skips these reads (unsupported_cigar) without their reference bases, and the span
+    // of an `N` can be a whole intron: 500 reads of 5M1000000N5M took 495 MB (#140).
+    let unsupported = |op: io::Result<noodles::sam::alignment::record::cigar::Op>| {
+        op.is_ok_and(|op| matches!(op.kind(), Kind::Skip | Kind::Pad))
+    };
+    if record.cigar().iter().any(unsupported) {
         return Ok(None);
     }
     let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, msg.to_string());
