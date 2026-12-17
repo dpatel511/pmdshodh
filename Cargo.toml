@@ -1,6 +1,6 @@
 [package]
 name = "pmdshodh"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 # noodles-cram 0.104 needs 1.99 (it declares 1.91 but iterates `&Box<[T; N]>`, stable since
 # 1.99); the CI msrv job builds and tests with exactly this version.
