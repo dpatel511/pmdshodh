@@ -19,7 +19,7 @@ Out of scope for v0.1 (CLAUDE.md §7 and features.md §6): base-quality rescalin
 **Recommendation: Rust, using noodles, with a small Python reference model as the test oracle.**
 
 - **Why Rust.** Speed is the reason pmdshodh exists. The scoring is a few arithmetic operations per C/G site, so runtime is dominated by BAM decoding and compression, which needs native code and threads.
-- **Why noodles** (MIT, pure Rust; `noodles` 0.119, `noodles-bam` 0.98, `noodles-cram` 0.102, `noodles-bgzf` 0.52, all updated October 2026):
+- **Why noodles** (MIT, pure Rust; `noodles` 0.121, `noodles-bam` 0.100, `noodles-cram` 0.104, `noodles-bgzf` 0.54, all updated December 2026):
   - builds anywhere Rust builds, including Windows, with no C toolchain;
   - simple Bioconda and wheel builds;
   - multi-threaded BGZF reading and writing.
@@ -208,7 +208,7 @@ Notes:
   - results are applied in input order;
   - **`-@ N` means at most N threads doing work at once (2026-11-14)**, so pipelines can pass their CPU allocation. With `-@ 1` one thread does everything, one stage after another. With more, everything runs on a rayon pool of N threads. One of them does the serial work: reading records, applying scored batches, encoding output. The others score batches and decompress and compress BGZF blocks (`src/bgzf.rs`). The serial thread runs pool jobs while it waits, and the calling thread only waits. Up to two batches are scored ahead of the one being applied, so at most four batches are in memory;
   - why pmdshodh has its own BGZF code: before 2026-11-14, noodles' multithreaded BGZF reader and writer each started their own pool of N threads beside the scoring pool. `-@ 8` then used about 9 cores, and a fixed split of N between separate pools was much slower for either threshold filtering or keep-all filtering (docs/benchmarks.md);
-  - `src/bgzf.rs` frames and compresses blocks exactly as noodles-bgzf 0.52 does (zlib-rs, level 6, same block size). BAM bytes are unchanged from earlier builds and do not depend on `-@`; a unit test compares the output with noodles' writer.
+  - `src/bgzf.rs` frames and compresses blocks exactly as noodles-bgzf 0.52–0.54 does (zlib-rs, level 6, same block size). BAM bytes are unchanged from earlier builds and do not depend on `-@`; a unit test compares the output with noodles' writer.
   - **Hot path (#141, 2026-12-17):** BAM bases are decoded two per byte from their 4-bit packing (noodles' iterator decodes one per call); `reference_along_read` copies an MD match run's read bases at once; `score_read` looks up the precomputed score tables once per read (`model::Terms`) instead of once per site, and slices its inputs up front so its loops have no per-base bounds checks. Scores are summed in the same order, so outputs are byte-identical. Instructions (callgrind, 200k BER11 reads): `score` −27%, `filter` −27%, `damage` −24%, `--library ss` −17%. CPU time on 2M reads at `-@ 1`: `score` 5.84 → 4.87 s; on 14M reads at `-@ 8`: `score` 47.0 → 38.9 s, `filter -t 3` 51.8 → 42.9 s.
   - Measured speed: docs/benchmarks.md.
 - **Benchmark protocol for later speed claims:**
