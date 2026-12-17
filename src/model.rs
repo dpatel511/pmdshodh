@@ -73,12 +73,66 @@ fn log_ratio(is_match: bool, p_ancient: f64, p_null: f64) -> f64 {
 /// Terms for the run's parameters are precomputed once (`DsTable`); values outside the table,
 /// or a different parameter set, are computed directly. Both give bit-identical results.
 pub fn site_term_ds(is_match: bool, z: u32, q: u8, params: &Params) -> f64 {
-    let table = ((1..=DsTable::MAX_Z).contains(&z) && q <= DsTable::MAX_Q)
-        .then(|| DsTable::for_params(params))
-        .flatten();
-    match table {
-        Some(table) => table.get(is_match, z, q),
-        None => site_term_ds_direct(is_match, z, q, params),
+    Terms::new(params).ds(is_match, z, q)
+}
+
+/// The score terms of one parameter set, with its precomputed tables looked up once. Scoring a
+/// read through one `Terms` gives the same bits as calling [`site_term_ds`], [`site_term_ss`] or
+/// [`site_term_s1`] for each site, without finding the tables and comparing parameters at every
+/// site (#141).
+pub struct Terms<'p> {
+    params: &'p Params,
+    ds: Option<&'static DsTable>,
+    s1: Option<&'static S1Table>,
+}
+
+impl<'p> Terms<'p> {
+    pub fn new(params: &'p Params) -> Self {
+        Terms {
+            params,
+            ds: DsTable::for_params(params),
+            s1: S1Table::for_params(params),
+        }
+    }
+
+    /// As [`site_term_ds`].
+    #[inline]
+    pub fn ds(&self, is_match: bool, z: u32, q: u8) -> f64 {
+        match self.ds {
+            Some(table) if (1..=DsTable::MAX_Z).contains(&z) && q <= DsTable::MAX_Q => {
+                table.get(is_match, z, q)
+            }
+            _ => site_term_ds_direct(is_match, z, q, self.params),
+        }
+    }
+
+    /// As [`site_term_ss`].
+    #[inline]
+    pub fn ss(&self, is_match: bool, z: u32, y: u32, q: u8) -> f64 {
+        self.ds(is_match, z, q) + self.s1(is_match, z, y, q)
+    }
+
+    /// As [`site_term_s1`].
+    #[inline]
+    pub fn s1(&self, is_match: bool, z: u32, y: u32, q: u8) -> f64 {
+        let in_range = |d: u32| (1..=S1Table::MAX_Z).contains(&d);
+        if let Some(t) = self.s1
+            && in_range(z)
+            && in_range(y)
+            && q <= S1Table::MAX_Q
+        {
+            let (a, b, e) = (
+                t.damage[z as usize - 1],
+                t.damage[y as usize - 1],
+                t.error[usize::from(q)],
+            );
+            return log_ratio(
+                is_match,
+                p_match_two_ends(a, b, self.params.pi_ancient, e),
+                t.null[usize::from(q)],
+            );
+        }
+        site_term_s1_direct(is_match, z, y, q, self.params)
     }
 }
 
@@ -133,7 +187,7 @@ fn site_term_ds_direct(is_match: bool, z: u32, q: u8, params: &Params) -> f64 {
 /// as PMDtools 0.60 computes it: the double-stranded term plus the S1 term, so each site counts
 /// twice (docs/blackbox.md section 1.4). Used only with `--pmdtools-compat`.
 pub fn site_term_ss(is_match: bool, z: u32, y: u32, q: u8, params: &Params) -> f64 {
-    site_term_ds(is_match, z, q, params) + site_term_s1(is_match, z, y, q, params)
+    Terms::new(params).ss(is_match, z, y, q)
 }
 
 /// Single-stranded score term of one C site from paper SI Eq. S1 alone (the default `--ss`
@@ -143,24 +197,7 @@ pub fn site_term_ss(is_match: bool, z: u32, y: u32, q: u8, params: &Params) -> f
 /// once for the run's parameters (`S1Table`); the result is bit-identical to computing them
 /// here.
 pub fn site_term_s1(is_match: bool, z: u32, y: u32, q: u8, params: &Params) -> f64 {
-    let in_range = |d: u32| (1..=S1Table::MAX_Z).contains(&d);
-    if in_range(z)
-        && in_range(y)
-        && q <= S1Table::MAX_Q
-        && let Some(t) = S1Table::for_params(params)
-    {
-        let (a, b, e) = (
-            t.damage[z as usize - 1],
-            t.damage[y as usize - 1],
-            t.error[usize::from(q)],
-        );
-        return log_ratio(
-            is_match,
-            p_match_two_ends(a, b, params.pi_ancient, e),
-            t.null[usize::from(q)],
-        );
-    }
-    site_term_s1_direct(is_match, z, y, q, params)
+    Terms::new(params).s1(is_match, z, y, q)
 }
 
 /// Inputs of the S1 term that depend on one distance or one quality, for one parameter set.
