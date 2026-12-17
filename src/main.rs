@@ -497,6 +497,8 @@ struct SummaryArgs {
 }
 
 /// SAM and BAM go through noodles' reader; CRAM is decoded container by container on the pool.
+/// There is one per run, so the size of the larger variant does not matter.
+#[allow(clippy::large_enum_variant)]
 enum InputReader {
     Alignment(alignment::io::Reader<Box<dyn Read + Send>>),
     Cram(pmdshodh::cram::Reader),

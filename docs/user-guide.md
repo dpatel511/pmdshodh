@@ -8,7 +8,7 @@ How to run pmdshodh on a real library. The [README](../README.md) has every opti
 |---|---|
 | Bioconda | `conda install -c conda-forge -c bioconda pmdshodh` |
 | pip | `pip install pmdshodh` |
-| crates.io | `cargo install pmdshodh` (Rust 1.91 or newer; builds from source) |
+| crates.io | `cargo install pmdshodh` (Rust 1.99 or newer; builds from source) |
 
 Prebuilt binaries and a source build are in the README ([Installation](../README.md#installation)). Check with `pmdshodh --version`.
 

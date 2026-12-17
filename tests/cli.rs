@@ -276,6 +276,34 @@ fn invalid_input_exits_2_and_leaves_no_output_file() {
 }
 
 #[test]
+fn bam_records_with_a_zero_block_size_are_input_errors() {
+    // noodles-bam 0.98 skipped such a record; 0.100 refuses it, as samtools does (#142).
+    use noodles::sam::alignment::io::Write as _;
+    use std::io::Write as _;
+    let (header, records) = read_records(&data("reads_random.sam"));
+    let mut writer = noodles::bam::io::Writer::from(Vec::new());
+    writer.write_header(&header).unwrap();
+    writer.write_alignment_record(&header, &records[0]).unwrap();
+    let second = writer.get_ref().len();
+    writer.write_alignment_record(&header, &records[1]).unwrap();
+    let mut raw = writer.into_inner();
+    raw.splice(second..second, [0; 4]);
+    let dir = tmp_dir("zero_block_size");
+    let bam = dir.join("zero.bam");
+    let mut bgzf = noodles::bgzf::io::Writer::new(fs::File::create(&bam).unwrap());
+    bgzf.write_all(&raw).unwrap();
+    bgzf.finish().unwrap();
+    let o = run(&[
+        "score",
+        bam.to_str().unwrap(),
+        "-o",
+        dir.join("out.tsv").to_str().unwrap(),
+    ]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("record 2"));
+}
+
+#[test]
 fn usage_errors_exit_2() {
     let input = data("reads_random.sam");
     let input = input.to_str().unwrap();

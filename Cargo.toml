@@ -2,8 +2,9 @@
 name = "pmdshodh"
 version = "0.4.2"
 edition = "2024"
-# noodles 0.119 needs 1.91; the CI msrv job builds and tests with exactly this version.
-rust-version = "1.91"
+# noodles-cram 0.104 needs 1.99 (it declares 1.91 but iterates `&Box<[T; N]>`, stable since
+# 1.99); the CI msrv job builds and tests with exactly this version.
+rust-version = "1.99"
 license = "MIT"
 description = "Per-read post-mortem damage (PMD) scoring and filtering of ancient DNA alignments, compatible with PMDtools"
 repository = "https://github.com/dpatel511/pmdshodh"
@@ -17,8 +18,8 @@ include = ["src/**/*.rs", "tests/*.rs", "tests/data/*", "tests/oracle/*.py", "Ca
 clap = { version = "4.6.7", features = ["derive"] }
 # MD5 of whole reference sequences for CRAM input (src/reference.rs); the version noodles-cram uses.
 md-5 = "0.11.0"
-noodles = { version = "=0.119.0", features = ["core", "sam", "bam", "cram", "bgzf", "fasta"] }
-noodles-util = { version = "=0.88.0", features = ["alignment"] }
+noodles = { version = "=0.121.0", features = ["core", "sam", "bam", "cram", "bgzf", "fasta"] }
+noodles-util = { version = "=0.90.0", features = ["alignment"] }
 rayon = "1.12.0"
 serde_json = "1.0.154"
 # BGZF (de)compression on the shared thread pool (src/bgzf.rs); the version noodles-bgzf uses.

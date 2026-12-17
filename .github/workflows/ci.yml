@@ -73,7 +73,7 @@ jobs:
           test -s "$out/t1.txt"
 
   msrv:
-    name: test (Rust 1.91, minimum supported)
+    name: test (Rust 1.99, minimum supported)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -81,7 +81,7 @@ jobs:
       # Keep in step with rust-version in Cargo.toml.
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.91.0
+          toolchain: 1.99.0
 
       - uses: Swatinem/rust-cache@v2
 

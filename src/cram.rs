@@ -273,7 +273,7 @@ fn decode_container<S>(
                 &external,
             )
             .map_err(in_container)?;
-        for record in records {
+        for record in &records {
             if n == passed {
                 return Ok(());
             }
