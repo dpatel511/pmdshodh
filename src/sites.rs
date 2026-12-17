@@ -3,7 +3,7 @@
 //! Behaviour follows PMDtools 0.60 as measured in docs/blackbox.md (sections 1.2, 1.4, 1.5, 1.6b),
 //! except for the departures listed in docs/design.md section 5.
 
-use crate::model::{Params, site_term_ds, site_term_s1, site_term_ss};
+use crate::model::{Params, Terms};
 
 /// Library preparation, which decides which mismatches count as damage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,12 +79,25 @@ pub fn reference_along_read(
     let mut refs = Vec::with_capacity(seq.len());
     for op in cigar {
         match *op {
-            CigarOp::Match(n) | CigarOp::SequenceMatch(n) | CigarOp::SequenceMismatch(n) => {
-                for _ in 0..n {
-                    let read_base = seq[refs.len()].to_ascii_uppercase();
-                    refs.push(Some(
-                        md.next_aligned().map_err(md_hint)?.unwrap_or(read_base),
-                    ));
+            CigarOp::Match(mut n)
+            | CigarOp::SequenceMatch(mut n)
+            | CigarOp::SequenceMismatch(mut n) => {
+                while n > 0 {
+                    let i = refs.len();
+                    if md.run > 0 {
+                        // Inside an MD match run the reference base is the read base: copy the
+                        // run's bases at once rather than one `next_aligned` call each (#141).
+                        let k = md.run.min(n);
+                        refs.extend(seq[i..i + k].iter().map(|b| Some(b.to_ascii_uppercase())));
+                        md.run -= k;
+                        n -= k;
+                    } else {
+                        let read_base = seq[i].to_ascii_uppercase();
+                        refs.push(Some(
+                            md.next_aligned().map_err(md_hint)?.unwrap_or(read_base),
+                        ));
+                        n -= 1;
+                    }
                 }
             }
             CigarOp::Insertion(n) | CigarOp::SoftClip(n) => refs.extend((0..n).map(|_| None)),
@@ -438,10 +451,9 @@ pub fn score_read(
     s: &Settings,
 ) -> ReadScore {
     let n = seq.len();
-    let mut score = ReadScore {
-        pmds: 0.0,
-        n_sites: 0,
-    };
+    let terms = Terms::new(&s.params);
+    // Summed in locals, in the same order as before, so the sum has the same bits.
+    let (mut pmds, mut n_sites) = (0.0, 0u32);
     match s.library {
         Library::DoubleStranded => {
             // Scored in SAM orientation; the ds model is symmetric under reverse complement.
@@ -450,8 +462,11 @@ pub fn score_read(
             // first G of a forward read, or the last C of a reverse read (docs/blackbox.md 1.6c).
             let wrap_g = s.pmdtools_compat && !reverse;
             let wrap_c = s.pmdtools_compat && reverse;
-            for i in 0..n {
-                let (Some(r), b, q) = (refs[i], seq[i].to_ascii_uppercase(), qual[i]) else {
+            // Slicing to `n` up front (panicking as indexing would) lets the loop run without
+            // per-base bounds checks (#141).
+            let bases = refs[..n].iter().zip(seq).zip(&qual[..n]);
+            for (i, ((&r, &b), &q)) in bases.enumerate() {
+                let (Some(r), b) = (r, b.to_ascii_uppercase()) else {
                     continue;
                 };
                 if q < s.min_baseq {
@@ -464,8 +479,8 @@ pub fn score_read(
                         Treatment::Full => g_follows(refs, i, wrap_c),
                     };
                     if keep {
-                        score.pmds += site_term_ds(b == b'C', (i + 1) as u32, q, &s.params);
-                        score.n_sites += 1;
+                        pmds += terms.ds(b == b'C', (i + 1) as u32, q);
+                        n_sites += 1;
                     }
                 } else if r == b'G' && (b == b'G' || b == b'A') {
                     let keep = match s.treatment {
@@ -474,8 +489,8 @@ pub fn score_read(
                         Treatment::Full => c_precedes(refs, i, wrap_g),
                     };
                     if keep {
-                        score.pmds += site_term_ds(b == b'G', (n - i) as u32, q, &s.params);
-                        score.n_sites += 1;
+                        pmds += terms.ds(b == b'G', (n - i) as u32, q);
+                        n_sites += 1;
                     }
                 }
             }
@@ -483,6 +498,8 @@ pub fn score_read(
         Library::SingleStranded => {
             // Scored in molecule orientation: reverse-strand reads are reverse-complemented.
             // Molecule position i is SAM position at(i), complemented for reverse reads.
+            // Sliced to `n` up front (panicking as indexing would) to drop bounds checks (#141).
+            let (refs, qual) = (&refs[..n], &qual[..n]);
             let at = |i: usize| if reverse { n - 1 - i } else { i };
             let mref = |i: usize| {
                 let r = refs[at(i)];
@@ -508,22 +525,23 @@ pub fn score_read(
                 };
                 if keep {
                     let (z, y) = ((i + 1) as u32, (n - i) as u32);
-                    score.pmds += if s.pmdtools_compat {
-                        site_term_ss(b == b'C', z, y, q, &s.params)
+                    pmds += if s.pmdtools_compat {
+                        terms.ss(b == b'C', z, y, q)
                     } else {
-                        site_term_s1(b == b'C', z, y, q, &s.params)
+                        terms.s1(b == b'C', z, y, q)
                     };
-                    score.n_sites += 1;
+                    n_sites += 1;
                 }
             }
         }
     }
-    score
+    ReadScore { pmds, n_sites }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::site_term_ds;
 
     fn refs(seq: &str, cigar: &[CigarOp], md: &str) -> Result<String, String> {
         let r = reference_along_read(seq.as_bytes(), cigar, md.as_bytes())?;
@@ -545,6 +563,14 @@ mod tests {
             CigarOp::HardClip(5),
         ];
         assert_eq!(refs("GGTAAC", &cigar, "0C2"), Ok("--CA-C".into()));
+    }
+
+    #[test]
+    fn md_match_runs_span_cigar_operations() {
+        let cigar = [CigarOp::Match(3), CigarOp::Insertion(1), CigarOp::Match(3)];
+        assert_eq!(refs("acgTacg", &cigar, "6"), Ok("ACG-ACG".into()));
+        let cigar = [CigarOp::Match(2), CigarOp::Match(3)];
+        assert_eq!(refs("AAAAT", &cigar, "3C1"), Ok("AAACT".into()));
     }
 
     #[test]

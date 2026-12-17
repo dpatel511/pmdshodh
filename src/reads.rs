@@ -148,11 +148,26 @@ pub fn process_bam(
         flags: &|| Ok(record.flags()),
         mapping_quality: &|| Ok(record.mapping_quality()),
         cigar: &|| record.cigar().iter().collect(),
-        sequence: &|| record.sequence().iter().collect(),
+        sequence: &|| bam_bases(record.sequence()),
         quality_scores: &|| Ok(record.quality_scores().as_ref().to_vec()),
         md: &|| record.data().get(&Tag::MISMATCHED_POSITIONS),
     };
     process_fields(&fields, settings, filters, reference, damage, pattern)
+}
+
+/// A BAM record's bases, decoded two per byte from their 4-bit packing; the same bases as
+/// noodles' iterator, which decodes one per call (#141).
+fn bam_bases(sequence: noodles::bam::record::Sequence<'_>) -> Vec<u8> {
+    const BASES: &[u8; 16] = b"=ACMGRSVTWYHKDBN";
+    let n = sequence.len();
+    let packed = &sequence.as_bytes()[..n.div_ceil(2)];
+    let mut bases = vec![0; 2 * packed.len()];
+    for (out, &pair) in bases.as_chunks_mut::<2>().0.iter_mut().zip(packed) {
+        out[0] = BASES[usize::from(pair >> 4)];
+        out[1] = BASES[usize::from(pair & 0xf)];
+    }
+    bases.truncate(n);
+    bases
 }
 
 type Field<'a, T> = &'a dyn Fn() -> T;
@@ -370,4 +385,29 @@ fn score_fields(
         length: seq.len(),
         md: md_check,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use noodles::sam::alignment::{io::Write as _, record_buf::RecordBuf};
+
+    #[test]
+    fn bam_bases_are_the_bases_noodles_decodes() {
+        let header = noodles::sam::Header::default();
+        let all = b"=ACMGRSVTWYHKDBN";
+        for bases in [&b""[..], b"A", b"ACGTN", &all[..], &all[..15]] {
+            let buf = RecordBuf::builder()
+                .set_sequence(bases.to_vec().into())
+                .build();
+            let mut writer = noodles::bam::io::Writer::from(Vec::new());
+            writer.write_alignment_record(&header, &buf).unwrap();
+            let mut reader = noodles::bam::io::Reader::from(&writer.get_ref()[..]);
+            let mut record = noodles::bam::Record::default();
+            reader.read_record(&mut record).unwrap();
+            let decoded: Vec<u8> = record.sequence().iter().collect();
+            assert_eq!(bam_bases(record.sequence()), decoded);
+            assert_eq!(decoded, bases);
+        }
+    }
 }
