@@ -6,6 +6,10 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-18
+
+Speed and memory fixes (GitHub milestone 0.4.3), noodles 0.121, and serde_json 1.0.157, which clears three RustSec advisories that did not affect pmdshodh. Outputs for valid input are unchanged from 0.4.2: scores, kept reads, headers apart from `@PG`, and JSON summaries apart from the version. `-r` on unsorted input is about 90 times faster, scoring takes about a quarter fewer instructions, and CRAM input takes about a fifth less CPU time. Two input edge cases change (see Fixed). The minimum supported Rust version rises from 1.91 to 1.99, which only matters when building from source.
+
 ### Changed
 - `-r` reads the reference in 4 KiB blocks instead of 1 MiB blocks, so unsorted input no longer reads a whole megabase for nearly every read ([#139](https://github.com/dpatel511/pmdshodh/issues/139)). On the first 2M reads of a horse BAM against equCab2, shuffled with `samtools collate`, `score -@ 1 -r` took 17–18 s instead of 1,581 s; sorted, it took 7 s either way. The cache still holds 64 MiB of sequence. Outputs are unchanged.
 - `-r` no longer reads the reference bases of reads with `N` or `P` in their CIGAR, which are skipped as `unsupported_cigar` ([#140](https://github.com/dpatel511/pmdshodh/issues/140)). An `N` can span a whole intron: on 500 reads of `5M1000000N5M`, `score -r` peaked at 5 MB instead of 495 MB, as without `-r`. Such a read that runs past the end of its reference sequence is now skipped, as it is without `-r`, instead of being an input error. CRAM input is unchanged: its reference sequences are loaded whole anyway.
@@ -307,7 +311,8 @@ First release.
 - `score -o -` writes to stdout; it used to create a file named `-`.
 - `--pmdtools-compat` now also reproduces PMDtools 0.60 for lowercase reference bases in MD (never counted as C or G) and for reverse-strand reads whose MD contains characters PMDtools drops when reverse-complementing (e.g. lowercase `n`). Default scoring is unchanged; both are listed as departures in docs/design.md.
 
-[Unreleased]: https://github.com/dpatel511/pmdshodh/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/dpatel511/pmdshodh/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/dpatel511/pmdshodh/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/dpatel511/pmdshodh/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/dpatel511/pmdshodh/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/dpatel511/pmdshodh/compare/v0.3.5...v0.4.0
