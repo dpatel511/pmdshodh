@@ -122,6 +122,7 @@ Default = PMDtools behaviour, except where marked. Every departure gets a regres
 |---|---|---|---|
 | Unmapped read (flag 4, no CIGAR) | dropped (no MD) | not scored, not written by `filter`, counted as `unmapped` | no (same outcome) |
 | Unmapped read (flag 4) that still has a CIGAR and MD (bwa writes these for reads overhanging a reference end) | scored, since PMDtools ignores flags | **not scored by default**, counted as `unmapped`; `--pmdtools-compat` scores it from its MD (also with `-r`, as no reference window is fetched for unmapped reads), and counts it as unmapped if it cannot be scored (audit finding B4, 2026-11-21) | **yes** |
+| Unmapped read (flag 4) with CIGAR `*` and an MD tag; this is how such a read comes back from CRAM, which stores no CIGAR or mapping quality for unmapped reads (samtools decodes MAPQ 0 and CIGAR `*`) | scored from its MD, since PMDtools ignores flags (checked on `samtools view` of a CRAM, 2026-12-20) | counted as `unmapped`, also with `--pmdtools-compat`, which needs the CIGAR to place it; as for the mapped case below, it is not scored from MD alone (#145) | **yes**, compat only |
 | Mapped read without MD | **dropped silently**, exit 0 | **error, exit 2** (CLAUDE.md §7) | **yes** |
 | MD without the `0` separator after a deletion (MALT, issue #5) | misparsed silently | parsed using the CIGAR deletion length; correct score | **yes**, fixes #5 |
 | MD that contradicts the CIGAR (length or base) | scored silently | error, exit 2 | **yes** |

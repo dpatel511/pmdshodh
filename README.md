@@ -321,7 +321,8 @@ The complete list, with reasoning: [docs/design.md](https://github.com/dpatel511
   - `=` read bases (`samtools calmd -e` output) on reverse-strand reads, which PMDtools scores as if their explicit bases were at the read end;
   - reads made only of `=`, which PMDtools drops (default mode resolves `=` from `-r`);
   - lowercase bases in SAM SEQ, which PMDtools does not recognise and pmdshodh reads as uppercase;
-  - mapped reads with CIGAR `*` and an MD tag, which PMDtools scores from the MD and pmdshodh rejects (exit 2).
+  - mapped reads with CIGAR `*` and an MD tag, which PMDtools scores from the MD and pmdshodh rejects (exit 2);
+  - unmapped reads that keep their position, read from CRAM. CRAM stores no CIGAR for unmapped reads, so compat counts them as `unmapped`; from SAM or BAM it scores them from their CIGAR and MD, as PMDtools does. PMDtools given the CRAM through `samtools view` scores them from their MD.
 
   See [docs/design.md](https://github.com/dpatel511/pmdshodh/blob/main/docs/design.md) §5.
 - **Single-stranded libraries:** four real ones have been tested. Three are not UDG-treated: UKY001.B0102 (PRJEB37007), ZKU002.A0102 mtDNA (PRJEB39040), and wolf library MCJ066-2 (PRJEB42199, two nuclear chromosomes and chrM), whose paper names no USER step for it. On these three, `--pmdtools-compat --library ss` gives the scores and kept reads of PMDtools 0.60 `--ss` (CHANGELOG, 0.2.2; [docs/fit-validation.md](https://github.com/dpatel511/pmdshodh/blob/main/docs/fit-validation.md) §6). One is USER-treated (ERR7195621, in ss and ss `--UDGhalf` modes). Single-stranded full-UDG scoring rests on synthetic reads.

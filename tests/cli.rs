@@ -2044,6 +2044,42 @@ fn cram_multi_reference_slice_pairs_and_wrong_reference() {
     assert!(records.is_empty());
 }
 
+/// #145: CRAM does not store the CIGAR or mapping quality of a read flagged unmapped, so a placed
+/// unmapped read, which `--pmdtools-compat` scores from SAM or BAM as PMDtools does, has CIGAR
+/// `*` when read from CRAM and counts as unmapped (as a SAM record with CIGAR `*` does; design.md
+/// §5). tests/data/unmapped_placed.sam is `samtools calmd --no-PG` of pairs.sam against pairs.fa
+/// with the flag of `s3` set to 4 (it keeps `c1:201`, `40M` and its MD);
+/// tests/data/unmapped_placed.cram is `samtools view -C --no-PG -T pairs.fa` of it (samtools
+/// 1.25), reheadered without `@PG` lines or the `UR` path. samtools decodes `s3` with MAPQ 0 and
+/// CIGAR `*`, keeping its MD.
+#[test]
+fn compat_counts_a_placed_unmapped_cram_read_as_unmapped() {
+    let (fa, sam, cram) = (
+        data("pairs.fa"),
+        data("unmapped_placed.sam"),
+        data("unmapped_placed.cram"),
+    );
+    // (scored, skipped as unmapped)
+    let counts = |compat: bool, input: &Path| {
+        let mut args = vec!["damage", "--quiet", "-r", s(&fa), s(input)];
+        if compat {
+            args.push("--pmdtools-compat");
+        }
+        let o = run(&args);
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+        let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        (
+            j["reads"]["scored"].as_u64().unwrap(),
+            j["reads"]["skipped"]["unmapped"].as_u64().unwrap(),
+        )
+    };
+    assert_eq!(counts(true, &sam), (5, 1));
+    assert_eq!(counts(true, &cram), (4, 2));
+    // Default mode counts it as unmapped from either.
+    assert_eq!(counts(false, &sam), (4, 2));
+    assert_eq!(counts(false, &cram), (4, 2));
+}
+
 /// Audit finding B9: a CRAM whose mapped read runs past the end of its reference sequence made
 /// noodles panic while decoding (exit 101). It is now an input error (exit 2) naming the read and
 /// leaving no output, as for SAM and BAM with -r. tests/data/past_end.{cram,fa,fa.fai} are
