@@ -2088,6 +2088,32 @@ fn cram_read_past_its_reference_end_is_an_input_error() {
     );
 }
 
+/// With more than one bad record in a CRAM, the error named a later one from 2 threads up, which
+/// one depending on timing: containers were decoded in parallel, and the first error met in time
+/// was reported (#164). It is now the first bad record in the file, as with one thread and with
+/// SAM or BAM. tests/data/past_ends.{cram,fa,fa.fai} are synthetic: a random 3,000-base reference
+/// `c` and 2,400 reads `r0`… of 30M in 8 containers of 300 (`samtools view -C --no-PG
+/// --output-fmt-option no_ref=1 --output-fmt-option seqs_per_slice=300 --output-fmt-option
+/// slices_per_container=1`, samtools 1.25, then `samtools reheader --no-PG` to drop the header's UR
+/// path). The last read of the first container and the first read of each later one start at
+/// 2,991, so they end past the reference.
+#[test]
+fn cram_error_names_the_first_bad_record_with_any_thread_count() {
+    let (fa, cram) = (data("past_ends.fa"), data("past_ends.cram"));
+    for round in 0..5 {
+        for threads in ["1", "2", "4", "8", "16"] {
+            let o = run(&["score", "-@", threads, "-r", s(&fa), s(&cram), "-o", "-"]);
+            assert_eq!(o.status.code(), Some(2), "-@ {threads}: {}", stderr(&o));
+            assert_eq!(
+                stderr(&o),
+                "pmdshodh: error: record 300 (read r299): alignment ends at 3019 but reference \
+                 sequence c has 3000 bases\n",
+                "-@ {threads}, round {round}"
+            );
+        }
+    }
+}
+
 /// An ITF8 integer (CRAM 3 §2.3) at `*o`.
 fn itf8(b: &[u8], o: &mut usize) -> u32 {
     let extra = b[*o].leading_ones().min(4) as usize;
