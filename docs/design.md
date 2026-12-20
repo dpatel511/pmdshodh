@@ -1,5 +1,7 @@
 # Phase 4: design for pmdshodh v0.1 — draft 2026-11-11
 
+> Updated 2026-12-20: §12 adds the state after 0.4.3 and design inputs from the second literature search. Sections 1–11 are unchanged apart from a note in §1.
+
 > This is a dated design record (see the date in the title). Current behaviour is described in the [README](../README.md) and the [user guide](user-guide.md).
 
 Status: **agreed 2026-11-11** (decisions in section 10). This was the design before implementation; the implemented behaviour is in the README. Builds on [literature.md](literature.md), [features.md](features.md) and [blackbox.md](blackbox.md).
@@ -345,9 +347,9 @@ Sections 1–11 are the records of their dates. This section says what has chang
 | R2 | The docs could state the score's scope: C→T and G→A only; it depends on the aligner and its settings; filtering enriches for damaged reads and is not a contamination estimate; per-taxon tools answer another question | Lemmon-Kishi 2026; SAFARI; Koptekin 2025; Garrido Marques 2024; bamdam, AdDeam | Documentation only. Could go with #166 or separately |
 | R3 | Offer `pmdshodh damage` for the damage-estimation role that nf-core/eager #989 separates from filtering | eager #989 | No code change; an integration step |
 | R4 | The eager reviewers' requests (nf-core/eager#1233): an nf-test with a BED mask, an "experimental" label, native scoring off by default, single-stranded help text | eager #1233 | Work in the eager PR, not in pmdshodh |
-| R5 | CRAM output | eager #181 asks for CRAM | Still deferred (§11): needs the round-trip test of kept records |
-| R6 | A per-reference summary of scores or damage for BAMs with many references | aMeta and bamdam work per taxon; AdDeam per reference | A new feature. Not planned: the current priority is bugs, validation and integration |
-| R7 | A readout of other terminal mismatch types (G→T, C→A) | Lemmon-Kishi 2026 (preprint) | Outside the PMD model. Not planned |
+| R5 | CRAM output | nf-core/eager#181 (open) asks for CRAM output | Still deferred (§11): needs the round-trip test of kept records |
+| R6 | A per-reference summary of scores or damage for BAMs with many references | aMeta and bamdam work per taxon; AdDeam per reference | A new feature. Not proposed: the stated priority (2026-12-20) is bugs, validation and integration |
+| R7 | A readout of other terminal mismatch types (G→T, C→A) | Lemmon-Kishi 2026 (preprint) | Outside the PMD model. Not proposed |
 | R8 | A second per-read model (for example Briggs-model posteriors) | ngsBriggs | Out of scope (§1). Compared instead in #171 |
 
 ### 12.3 Validation that answers the research

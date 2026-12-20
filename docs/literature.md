@@ -366,7 +366,7 @@ How far each source was read is noted in the source list: most papers only at th
 
 **Contamination and authenticity: field practice.**
 - Garrido Marques et al. ([Sci Rep 2024](https://doi.org/10.1038/s41598-024-56584-3)): imputation accuracy falls sharply above about 5% contamination. Trimming read ends, or damage-aware genotype calling (ATLAS), helped for one heavily damaged genome.
-- Tabin et al. ([Curr Biol 2025](https://doi.org/10.1016/j.cub.2024.10.012)) question published ancient sequences for their error rates, error pattern and modern contamination. Reviewers now expect authenticity evidence beyond a damage plot.
+- Tabin et al. ([Curr Biol 2025](https://doi.org/10.1016/j.cub.2024.10.012)) question published ancient sequences for their error rates, error pattern and modern contamination. **Our inference:** authenticity evidence beyond a damage plot is now expected.
 - Sümer et al. (preprint, [doi:10.64898/2026.08.10.743885](https://doi.org/10.64898/2026.08.10.743885)) model contamination and population history together for a heavily contaminated Neandertal sample, instead of filtering reads.
 - No new damage-based contamination estimator since 2022 was found.
 - **Meaning for pmdshodh:** describe filtering as keeping reads with a damage-like signal, not as removing contamination. How far filtering lowers a contamination estimate is issue [#172](https://github.com/dpatel511/pmdshodh/issues/172).
@@ -423,7 +423,7 @@ ATLAS's PMDS task could not be checked: its wiki page did not load.
 
 Each item names the open issue that covers it, or says it needs a decision. Nothing here changes the roadmap.
 
-1. **Validation is the open gap, and no other tool fills it.** The papers above validate per-sample tools on simulated data, often at three damage levels. No independent benchmark of PMD thresholds across library types, treatments and divergence was found. The Validation milestone (#168–#175) covers it. Simulated reads from NGSNGS or gargammel (#169) and a divergence sweep (#173) answer the two points reviewers are most likely to raise.
+1. **Validation is the open gap, and no other tool fills it.** docs/fit-validation.md already measures the score on simulated reads (pmdshodh's own simulator) and on real reads with known labels. No independent benchmark of PMD thresholds across library types, treatments and reference divergence was found, by others or with a standard simulator. The Validation milestone (#168–#175) covers it. **Our inference:** simulated reads from NGSNGS or gargammel (#169) and a divergence sweep (#173) are the checks a reviewer would most likely ask for.
 2. **Threshold advice by library type and treatment** (#170). It is the most common open need in sections 3 and 9.4, and the eager reviewers asked for single-stranded guidance.
 3. **`mode_check` and divergent references** (#173, #174). It already needs 500 sites and a z statistic of 5 before it calls a pattern (src/mode_check.rs). Guinet et al. suggest a divergent reference can weaken the 5′ C→T excess that it reads. The note could name the reference as a possible cause. That is a design decision; see design.md §12.
 4. **Scope statements for the docs:** the PMD score reads C→T and G→A only (no oxidative damage); it depends on the aligner and its settings; filtering enriches for damaged reads and is not a contamination estimate; per-taxon tools (bamdam, aMeta, AdDeam, metaDMG) answer a different question.
@@ -456,12 +456,12 @@ Repositories:
 
 Bibliographic details for PubMed-indexed papers were retrieved from PubMed.
 
-Added 2026-12-20 (section 9). Read level: [A] abstract or index record only; [F] full text; [R] repository, issue or docs pages.
+Added 2026-12-20 (section 9). Read level: [A] abstract or index record only; [P] parts of the full text; [R] repository, issue or docs pages.
 - Guinet, Sharif & van der Valk 2026, mSystems — [doi:10.1128/msystems.00951-26](https://doi.org/10.1128/msystems.00951-26); preprint [doi:10.1101/2025.07.16.665190](https://doi.org/10.1101/2025.07.16.665190) [A]
 - Rubin et al. 2025, NAR Genom Bioinform (SAFARI) — [doi:10.1093/nargab/lqaf170](https://doi.org/10.1093/nargab/lqaf170) [A]
 - Dolenz et al. 2024, Bioinformatics (AMBER) — [doi:10.1093/bioinformatics/btae436](https://doi.org/10.1093/bioinformatics/btae436) [A]
 - Koptekin et al. 2025, Genome Biol — [doi:10.1186/s13059-024-03462-w](https://doi.org/10.1186/s13059-024-03462-w) [A]
-- Kraft et al. 2025, Bioinformatics (AdDeam) — [doi:10.1093/bioinformatics/btaf407](https://doi.org/10.1093/bioinformatics/btaf407) (PMC12317744) [F]
+- Kraft et al. 2025, Bioinformatics (AdDeam) — [doi:10.1093/bioinformatics/btaf407](https://doi.org/10.1093/bioinformatics/btaf407) (PMC12317744) [P]
 - Kraft et al. 2025, Genome Biol (CarpeDeam) — [doi:10.1186/s13059-025-03839-5](https://doi.org/10.1186/s13059-025-03839-5) [A]
 - De Sanctis et al. 2025, Genome Biol (bamdam) — [doi:10.1186/s13059-025-03879-x](https://doi.org/10.1186/s13059-025-03879-x) [A]
 - Zhao et al., Mol Ecol Resour (ngsBriggs) — [doi:10.1111/1755-0998.14029](https://doi.org/10.1111/1755-0998.14029); preprint [doi:10.1101/2023.11.06.565746](https://doi.org/10.1101/2023.11.06.565746) [A]
@@ -473,13 +473,13 @@ Added 2026-12-20 (section 9). Read level: [A] abstract or index record only; [F]
 - Ravishankar et al. 2024, Brief Bioinform — [doi:10.1093/bib/bbae646](https://doi.org/10.1093/bib/bbae646) [A]
 - Henriksen et al. 2023, Bioinformatics (NGSNGS) — [doi:10.1093/bioinformatics/btad041](https://doi.org/10.1093/bioinformatics/btad041) [A]
 - Hartmann & Westbury 2026, preprint (SCAR) — [doi:10.64898/2026.09.24.754018](https://doi.org/10.64898/2026.09.24.754018) [A]
-- Szymanski et al. 2025, Mol Biol Evol (quicksand) — [doi:10.1093/molbev/msaf305](https://doi.org/10.1093/molbev/msaf305) (PMC12684969) [F]
+- Szymanski et al. 2025, Mol Biol Evol (quicksand) — [doi:10.1093/molbev/msaf305](https://doi.org/10.1093/molbev/msaf305) (PMC12684969) [P]
 - Sharif et al. 2026, Bioinformatics (DNAharvester) — [doi:10.1093/bioinformatics/btag782](https://doi.org/10.1093/bioinformatics/btag782) [A]
-- Pochon et al. 2023, Genome Biol (aMeta) — [doi:10.1186/s13059-023-03083-9](https://doi.org/10.1186/s13059-023-03083-9) (PMC10591440) [F]
-- nf-core/eager #324, #989, #1233; nf-core/modules #13913 [R]
+- Pochon et al. 2023, Genome Biol (aMeta) — [doi:10.1186/s13059-023-03083-9](https://doi.org/10.1186/s13059-023-03083-9) (PMC10591440) [P]
+- nf-core/eager #181, #324, #989, #1233; nf-core/modules #13913 [R]
 - damageprofiler-rs — https://github.com/apeltzer/damageprofiler-rs, issues #46, #56, #60, #71 [R]
 - PMDtools issues — https://github.com/pontussk/PMDtools/issues (issue text only) [R]
 - ngsBriggs #1, metaDMG-cpp, AuthentiCT, PyDamage, mapDamage, DamageProfiler, bamdam (PyPI) — repository, release and issue pages [R]
 - Galaxy Tool Shed search for PMDtools [R]
 
-All DOIs above were checked against Crossref on 2026-12-20.
+All DOIs in this section and in section 8's additions were checked against Crossref on 2026-12-20.
