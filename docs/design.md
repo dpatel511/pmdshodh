@@ -1,5 +1,7 @@
 # Phase 4: design for pmdshodh v0.1 — draft 2026-11-11
 
+> Updated 2026-12-20: §12 adds the state after 0.4.3 and design inputs from the second literature search. Sections 1–11 are unchanged apart from a note in §1.
+
 > This is a dated design record (see the date in the title). Current behaviour is described in the [README](../README.md) and the [user guide](user-guide.md).
 
 Status: **agreed 2026-11-11** (decisions in section 10). This was the design before implementation; the implemented behaviour is in the README. Builds on [literature.md](literature.md), [features.md](features.md) and [blackbox.md](blackbox.md).
@@ -11,6 +13,8 @@ A maintained, fast replacement for `samtools calmd | pmdtools --threshold T | sa
 2. reads SAM/BAM/CRAM and writes SAM/BAM directly, multi-threaded, in input order, with bounded memory;
 3. writes a versioned JSON summary for a MultiQC module;
 4. fixes PMDtools' crashes and silent data loss, listing every departure with a regression test.
+
+> Since then, item 1 holds for `--pmdtools-compat` only: the default mode corrects the PMDtools behaviours listed in the README ("Differences that change scores"; docs/default-vs-compat.md). The state at 0.4.3 is in §12.
 
 Out of scope for v0.1 (CLAUDE.md §7 and features.md §6): base-quality rescaling, masking bases, taxonomy, contamination estimates, genotypes, Briggs-model posteriors.
 
@@ -318,3 +322,45 @@ Roadmap milestone 4. Research behind the choices:
   - a stale MD tag being counted;
   - unsorted input;
   - identical output for any thread count.
+
+## 12. State after 0.4.3, and design inputs from the research of 2026-12-20
+
+Sections 1–11 are the records of their dates. This section says what has changed since, and lists what the second literature search (docs/literature.md §9) suggests for the design. Nothing in §12.2 is agreed: each item needs a decision, and none changes the roadmap.
+
+### 12.1 What changed from the v0.1 design
+
+- **Two modes.** The default mode corrects the PMDtools behaviours listed in the README; `--pmdtools-compat` reproduces PMDtools 0.60 (§1, note). The reads kept by each mode are compared in docs/default-vs-compat.md.
+- **Commands:** `filter`, `score`, `damage` and `report` (§4.4a).
+- **Added in 0.4.0:**
+  - `--skip-flags` (D2, #94);
+  - a check of the damage pattern against `--library` and `--treatment` (#96, src/mode_check.rs). It calls a pattern only with at least 500 sites behind each rate and a z statistic of at least 5;
+  - the number of reads `filter -t T` would keep for T = 1, 2, 3 and 5 (#97).
+- **JSON run summary:** `format_version` 5, frozen in 0.4.0 under the compatibility policy in the README (§6, #102).
+- **Outputs** are written under a temporary name and renamed when the run succeeds. They are removed if a signal ends the run. Not yet released (#163): `/dev/stdout`, `/dev/stderr` and `/dev/fd/N` are written to the open stream or descriptor in place, and two outputs on one stream are refused.
+- **CRAM** is input only. CRAM output is still deferred (§11).
+
+### 12.2 Design inputs from the research (for decision)
+
+| # | Input | Evidence (literature.md §9) | Note |
+|---|---|---|---|
+| R1 | The `mode_check` note could name a divergent reference, or few sites, as a possible cause when the pattern contradicts the options | Guinet et al. 2026: divergence weakens the terminal C→T signal | Changes stderr and report text only, not the JSON. Measure first (#173, #174) |
+| R2 | The docs could state the score's scope: C→T and G→A only; it depends on the aligner and its settings; filtering enriches for damaged reads and is not a contamination estimate; per-taxon tools answer another question | Lemmon-Kishi 2026; SAFARI; Koptekin 2025; Garrido Marques 2024; bamdam, AdDeam | Documentation only. Could go with #166 or separately |
+| R3 | Offer `pmdshodh damage` for the damage-estimation role that nf-core/eager #989 separates from filtering | eager #989 | No code change; an integration step |
+| R4 | The eager reviewers' requests (nf-core/eager#1233): an nf-test with a BED mask, an "experimental" label, native scoring off by default, single-stranded help text | eager #1233 | Work in the eager PR, not in pmdshodh |
+| R5 | CRAM output | nf-core/eager#181 (open) asks for CRAM output | Still deferred (§11): needs the round-trip test of kept records |
+| R6 | A per-reference summary of scores or damage for BAMs with many references | aMeta and bamdam work per taxon; AdDeam per reference | A new feature. Not proposed: the stated priority (2026-12-20) is bugs, validation and integration |
+| R7 | A readout of other terminal mismatch types (G→T, C→A) | Lemmon-Kishi 2026 (preprint) | Outside the PMD model. Not proposed |
+| R8 | A second per-read model (for example Briggs-model posteriors) | ngsBriggs | Out of scope (§1). Compared instead in #171 |
+
+### 12.3 Validation that answers the research
+
+| Question raised | Issue |
+|---|---|
+| Accuracy on real libraries with known labels | #168 |
+| Accuracy on reads from a standard simulator (NGSNGS or gargammel) | #169 |
+| Which threshold for which library type and treatment | #170 |
+| Accuracy against ngsBriggs and other per-read scorers | #171 |
+| Whether filtering lowers contamination estimates | #172 |
+| Scores and `mode_check` when the reference diverges | #173 |
+| `mode_check` on libraries not used to set its cutoffs | #174 |
+| A reproducible validation bundle with a DOI | #175 (decision) |

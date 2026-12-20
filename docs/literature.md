@@ -1,5 +1,7 @@
 # Phase 1: literature, issues and related tools — 2026-11-11
 
+> Updated 2026-12-20: section 9 adds the papers, pipelines and tools found after 0.4.3. Sections 1–8 are unchanged.
+
 Purpose:
 - Write down the PMD scoring model exactly as published, the biology behind it, and what later papers found about it.
 - Record what PMDtools' users, issues and neighbouring tools show about real-world behaviour.
@@ -320,6 +322,114 @@ From the metaDMG-cpp README and commit messages (code not read):
 - PMDtools `--help` not yet captured. It needs PMDtools installed (phase 2), which also gives the full option list.
 - Searches: PubMed, Consensus (3 results per query on this plan), web search, and GitHub repository/issue search. Not a systematic review.
 
+Added 2026-12-20 (section 9):
+- Most new papers were read only at the abstract or index record. Methods, tables and supplements were not checked.
+- The PMD thresholds used in 2024–26 studies that cite PMDtools were not collected. Three candidates were found and not opened: Xu et al. 2026 ([doi:10.1016/j.isci.2026.115974](https://doi.org/10.1016/j.isci.2026.115974)), He et al. 2025 ([doi:10.1186/s12915-025-02343-3](https://doi.org/10.1186/s12915-025-02343-3)) and Gelabert et al. 2025 ([doi:10.1101/2025.09.26.678744](https://doi.org/10.1101/2025.09.26.678744)).
+- ATLAS's PMDS definition was not checked (its wiki page did not load).
+- Whether Guinet et al.'s divergence effect carries over to per-read scores is untested (#173).
+- Forums and social media gave nothing; Reddit could not be searched.
+
+## 9. Update 2026-12-20: after 0.4.3
+
+Sections 1–8 are the record of 2026-11-11 and are not changed. This section adds what was published or changed since, found in a second search after 0.4.3. It was searched the same way: PubMed and Europe PMC, bioRxiv, Crossref, web search, and GitHub repositories, issues and pull requests. The clean-room rule above still applies.
+
+How far each source was read is noted in the source list: most papers only at the abstract or index record. Anything said here about per-read PMD scores that a paper does not itself say is marked as our inference.
+
+### 9.1 Papers
+
+**Reference divergence weakens the damage signal.** Guinet, Sharif & van der Valk ([mSystems 2026](https://doi.org/10.1128/msystems.00951-26); preprint 2025):
+- The more the reference diverges from the source genome, the weaker the terminal C→T signal. Low read counts make profiles noisier.
+- Truly ancient microbial or viral reads can therefore look weakly damaged.
+- Of the aligners tested, BWA-aln with MAPQ ≥ 25 kept the signal best.
+- Damage profiles of host and microbes mapped to references of different divergence should not be compared.
+- The paper does not discuss PMD scores. **Our inference:** a divergent reference adds mismatches all along the read, which lowers PMD scores, and it weakens the terminal pattern that `mode_check` reads. Issue [#173](https://github.com/dpatel511/pmdshodh/issues/173) measures this.
+
+**Alignment and reference bias upstream of the score.**
+- SAFARI (Rubin et al., [NAR Genom Bioinform 2025](https://doi.org/10.1093/nargab/lqaf170)) aligns with purine/pyrimidine seeds, so deaminated seeds still match. The authors report up to about 10% more alignments for heavily damaged samples, and better damage estimates.
+- AMBER (Dolenz et al., [Bioinformatics 2024](https://doi.org/10.1093/bioinformatics/btae436)) reports mismatch rates by read length, CpG against non-CpG deamination, and fragment length from a BAM. Mapping choices change reference bias differently at different read lengths.
+- Koptekin et al. ([Genome Biol 2025](https://doi.org/10.1186/s13059-024-03462-w)) compare trimming, base-quality rescaling and a new masking method for reference bias and damage.
+- **Meaning for pmdshodh:** a PMD score depends on the aligner and its settings, not only on the sample. The docs should say so.
+
+**Damage estimation now runs per reference and feeds other tools.**
+- AdDeam (Kraft et al., [Bioinformatics 2025](https://doi.org/10.1093/bioinformatics/btaf407)) clusters per-reference damage profiles, built from the first 5 positions at each end, with a Gaussian mixture model. By default it skips references with fewer than 1,000 fragments.
+- CarpeDeam (Kraft et al., [Genome Biol 2025](https://doi.org/10.1186/s13059-025-03839-5)) is a metagenome assembler that models each sample's damage.
+- bamdam (De Sanctis et al., [Genome Biol 2025](https://doi.org/10.1186/s13059-025-03879-x)) authenticates per taxon after LCA assignment: k-mer duplicity, damage and read complexity. It also shrinks BAMs. pmdshodh was tested with bamdam 0.4.3 in 0.4.0 (CHANGELOG, #99).
+- **None of these filters single reads by a damage score.** That is still the gap PMDtools fills and pmdshodh replaces.
+
+**Per-read classification.**
+- ngsBriggs (Zhao et al., Mol Ecol Resour, [doi:10.1111/1755-0998.14029](https://doi.org/10.1111/1755-0998.14029); Crossref dates it 2024, section 5 above says 2025). The journal version is a maximum-likelihood method; the preprint called it a regression method. Its abstract reports better ancient/modern read classification than an existing tool. Checking that is issue [#171](https://github.com/dpatel511/pmdshodh/issues/171).
+- No deep-learning or other machine-learning per-read ancient/modern classifier with a release was found. The search was not systematic.
+
+**Damage that the PMD model does not cover.**
+- Lemmon-Kishi et al. (preprint, [doi:10.64898/2026.07.03.735781](https://doi.org/10.64898/2026.07.03.735781)) report raised G→T and C→A mismatches in sediment DNA, consistent with oxidative damage. The PMD score counts only C→T (and G→A) as damage.
+- Cuesta-Aguirre et al. ([Mol Ecol Resour 2025](https://doi.org/10.1111/1755-0998.14061)) define 2,933 human mtDNA positions as damage hotspots from 427 public sequences. Damage there depends on position and context. This extends their 2024 paper (section 3) and matters for mtDNA capture or amplicon data filtered at low thresholds.
+
+**Contamination and authenticity: field practice.**
+- Garrido Marques et al. ([Sci Rep 2024](https://doi.org/10.1038/s41598-024-56584-3)): imputation accuracy falls sharply above about 5% contamination. Trimming read ends, or damage-aware genotype calling (ATLAS), helped for one heavily damaged genome.
+- Tabin et al. ([Curr Biol 2025](https://doi.org/10.1016/j.cub.2024.10.012)) question published ancient sequences for their error rates, error pattern and modern contamination. **Our inference:** authenticity evidence beyond a damage plot is now expected.
+- Sümer et al. (preprint, [doi:10.64898/2026.08.10.743885](https://doi.org/10.64898/2026.08.10.743885)) model contamination and population history together for a heavily contaminated Neandertal sample, instead of filtering reads.
+- No new damage-based contamination estimator since 2022 was found.
+- **Meaning for pmdshodh:** describe filtering as keeping reads with a damage-like signal, not as removing contamination. How far filtering lowers a contamination estimate is issue [#172](https://github.com/dpatel511/pmdshodh/issues/172).
+
+**Other ways to drop non-endogenous reads.** Ravishankar et al. ([Brief Bioinform 2024](https://doi.org/10.1093/bib/bbae646)) classify reads with Kraken2 before mapping. This cut mapping time by up to about 94% and removed contaminant alignments, with a negligible loss of endogenous reads. It works on taxonomy, not damage, and complements a PMD filter.
+
+**Simulators.**
+- NGSNGS (Henriksen et al., [Bioinformatics 2023](https://doi.org/10.1093/bioinformatics/btad041)): multithreaded read simulator with a post-mortem damage model.
+- SCAR (Hartmann & Westbury, preprint, [doi:10.64898/2026.09.24.754018](https://doi.org/10.64898/2026.09.24.754018)) adds damage, fragmentation and mutations to FASTA or FASTQ, and accepts measured fragment-length and mismatch profiles.
+- gargammel (Renaud et al. 2017) is still the usual choice; it was not re-read.
+- Issue [#169](https://github.com/dpatel511/pmdshodh/issues/169) covers a standard simulator. The study in docs/fit-validation.md used pmdshodh's own simulator (tests/sim).
+
+**Pipelines published since.**
+- quicksand (Szymanski et al., [Mol Biol Evol 2025](https://doi.org/10.1093/molbev/msaf305)) calls deamination per family from terminal C→T with a binomial confidence interval. In fixed-reference mode it saves reads that look deaminated to a separate BAM. It does not use PMD scores.
+- DNAharvester (Sharif et al., [Bioinformatics 2026](https://doi.org/10.1093/bioinformatics/btag782)) is a Nextflow pipeline for highly degraded DNA. Not read beyond the record.
+- aMeta (Genome Biol 2023, [PMC10591440](https://pmc.ncbi.nlm.nih.gov/articles/PMC10591440/)) uses the PMD score distribution as one of eight authentication metrics per taxon. It sets no PMD cutoff.
+
+### 9.2 Pipelines and integration (checked 2026-12-20)
+
+| Pipeline | Damage step today | Status for pmdshodh |
+|---|---|---|
+| nf-core/eager 2.5.3 (latest release, 2025-03) | PMDtools via `samtools calmd` | DSL1; development has moved to 3.x |
+| nf-core/eager 3.x (dev) | PMDtools filter; DamageProfiler or mapDamage2 for damage | [nf-core/eager#1233](https://github.com/nf-core/eager/pull/1233) open, milestone 3.1. Reviewers asked for an nf-test with a BED mask, an "experimental" label, native scoring off by default, and help text on single-stranded libraries. [nf-core/eager#989](https://github.com/nf-core/eager/issues/989) (open) plans to split PMDtools into a damage-estimation role and a filtering role. |
+| nf-core/modules | `pmdtools/filter` | `pmdshodh/filter` merged ([nf-core/modules#13913](https://github.com/nf-core/modules/pull/13913)) |
+| nf-core/mag, nf-core/coproid | PyDamage (contigs); coproid also DamageProfiler | No per-read step |
+| aMeta | PMD score distribution per taxon | A possible user of fast scoring; not contacted |
+| bamdam | Writes PMD scores into `DS:Z` with `--annotate_pmd` | Reads pmdshodh's `DS:Z` tags (CHANGELOG 0.4.0) |
+| Galaxy Tool Shed | mapDamage only | No PMDtools or pmdshodh wrapper |
+
+### 9.3 Tools (checked 2026-12-20)
+
+| Tool | State | Filters reads by score |
+|---|---|---|
+| PMDtools | Tag 0.60 (2018); last code change 2021; open issues on Python 3 (#6, #13), pipes (#7), tag matching (#9), merged reads (#12), an empty damage table (#15) | Yes |
+| metaDMG-cpp `pmd` | Active; score only, to stdout; no licence | No |
+| ngsBriggs | v0.0.1, no release; CLI rewrite in progress; no Bioconda package ([ngsBriggs#1](https://github.com/RAHenriksen/ngsBriggs/issues/1)) | Per-read posterior |
+| AuthentiCT | No change since 2023 | No (contamination estimate) |
+| PyDamage | 1.0 (2025-02) | No (contigs) |
+| mapDamage2 | 2.2.3 (2025-07) | No (rescales qualities) |
+| DamageProfiler | v1.1 (2020); open issues on speed and memory | No |
+| bamdam | 0.4.3 (2026-01) | No (per taxon) |
+| AdDeam | Paper 2025 | No (per reference) |
+| damageprofiler-rs | Rust, GPL-3.0, no release. Issues opened 2026-12-18 plan a PMD score with `DS` tag and filter including a PMDtools 0.60 mode ([#56](https://github.com/apeltzer/damageprofiler-rs/issues/56)), differential tests against PMDtools and pmdshodh ([#60](https://github.com/apeltzer/damageprofiler-rs/issues/60)), and a library-type check ([#46](https://github.com/apeltzer/damageprofiler-rs/issues/46)) | Planned |
+
+ATLAS's PMDS task could not be checked: its wiki page did not load.
+
+### 9.4 User complaints
+
+- On GitHub: the PMDtools issues listed above, and nf-core/eager [#324](https://github.com/nf-core/eager/issues/324) (an index error on 25–30 bp reads, and `samtools calmd` MD/NM warnings in the log). Section 7, item 8 turned these into requirements. Reads of every length from one base are scored by default (tests/edge_cases.rs), and `-r` replaces `samtools calmd`. The reads from eager #324 were not available to test.
+- Threshold choice is the need most often left open: the 2014 paper ties it to unknown contamination, and studies use thresholds from 0 to 6 (section 3).
+- Biostars, SEQanswers, Reddit, Bluesky, Mastodon and course notes gave no posts about PMDtools in this search (Reddit could not be searched). No claim about community demand is made from them.
+
+### 9.5 What this means for pmdshodh
+
+Each item names the open issue that covers it, or says it needs a decision. Nothing here changes the roadmap.
+
+1. **Validation is the open gap, and no other tool fills it.** docs/fit-validation.md already measures the score on simulated reads (pmdshodh's own simulator) and on real reads with known labels. No independent benchmark of PMD thresholds across library types, treatments and reference divergence was found, by others or with a standard simulator. The Validation milestone (#168–#175) covers it. **Our inference:** simulated reads from NGSNGS or gargammel (#169) and a divergence sweep (#173) are the checks a reviewer would most likely ask for.
+2. **Threshold advice by library type and treatment** (#170). It is the most common open need in sections 3 and 9.4, and the eager reviewers asked for single-stranded guidance.
+3. **`mode_check` and divergent references** (#173, #174). It already needs 500 sites and a z statistic of 5 before it calls a pattern (src/mode_check.rs). Guinet et al. suggest a divergent reference can weaken the 5′ C→T excess that it reads. The note could name the reference as a possible cause. That is a design decision; see design.md §12.
+4. **Scope statements for the docs:** the PMD score reads C→T and G→A only (no oxidative damage); it depends on the aligner and its settings; filtering enriches for damaged reads and is not a contamination estimate; per-taxon tools (bamdam, aMeta, AdDeam, metaDMG) answer a different question.
+5. **Integration:** the eager reviewers' requests (#1233) and eager #989's split of estimation and filtering. `pmdshodh damage` already gives the estimation outputs without filtering.
+6. **Speed** still needs published numbers on public data with stated hardware (milestone 9, on hold for HPC). No head-to-head timing of PMD scorers was found.
+
 ## Sources
 
 Papers:
@@ -345,3 +455,31 @@ Repositories:
 - ngsBriggs — https://github.com/RAHenriksen/ngsBriggs; AuthentiCT — https://github.com/StephanePeyregne/AuthentiCT; condamage — https://github.com/grahamgower/condamage; pmd-mask — https://github.com/MaelLefeuvre/pmd-mask; libtaph — https://github.com/genomewalker/libtaph; DamageProfiler — https://github.com/Integrative-Transcriptomics/DamageProfiler; mapDamage — https://github.com/ginolhac/mapDamage; MADERA — https://github.com/michi-sxc/MADERA; CUNA — https://github.com/iris1901/CUNA
 
 Bibliographic details for PubMed-indexed papers were retrieved from PubMed.
+
+Added 2026-12-20 (section 9). Read level: [A] abstract or index record only; [P] parts of the full text; [R] repository, issue or docs pages.
+- Guinet, Sharif & van der Valk 2026, mSystems — [doi:10.1128/msystems.00951-26](https://doi.org/10.1128/msystems.00951-26); preprint [doi:10.1101/2025.07.16.665190](https://doi.org/10.1101/2025.07.16.665190) [A]
+- Rubin et al. 2025, NAR Genom Bioinform (SAFARI) — [doi:10.1093/nargab/lqaf170](https://doi.org/10.1093/nargab/lqaf170) [A]
+- Dolenz et al. 2024, Bioinformatics (AMBER) — [doi:10.1093/bioinformatics/btae436](https://doi.org/10.1093/bioinformatics/btae436) [A]
+- Koptekin et al. 2025, Genome Biol — [doi:10.1186/s13059-024-03462-w](https://doi.org/10.1186/s13059-024-03462-w) [A]
+- Kraft et al. 2025, Bioinformatics (AdDeam) — [doi:10.1093/bioinformatics/btaf407](https://doi.org/10.1093/bioinformatics/btaf407) (PMC12317744) [P]
+- Kraft et al. 2025, Genome Biol (CarpeDeam) — [doi:10.1186/s13059-025-03839-5](https://doi.org/10.1186/s13059-025-03839-5) [A]
+- De Sanctis et al. 2025, Genome Biol (bamdam) — [doi:10.1186/s13059-025-03879-x](https://doi.org/10.1186/s13059-025-03879-x) [A]
+- Zhao et al., Mol Ecol Resour (ngsBriggs) — [doi:10.1111/1755-0998.14029](https://doi.org/10.1111/1755-0998.14029); preprint [doi:10.1101/2023.11.06.565746](https://doi.org/10.1101/2023.11.06.565746) [A]
+- Lemmon-Kishi et al. 2026, preprint — [doi:10.64898/2026.07.03.735781](https://doi.org/10.64898/2026.07.03.735781) [A]
+- Cuesta-Aguirre et al. 2025, Mol Ecol Resour — [doi:10.1111/1755-0998.14061](https://doi.org/10.1111/1755-0998.14061) [A]
+- Garrido Marques et al. 2024, Sci Rep — [doi:10.1038/s41598-024-56584-3](https://doi.org/10.1038/s41598-024-56584-3) [A]
+- Tabin et al. 2025, Curr Biol — [doi:10.1016/j.cub.2024.10.012](https://doi.org/10.1016/j.cub.2024.10.012) [A]
+- Sümer et al. 2026, preprint — [doi:10.64898/2026.08.10.743885](https://doi.org/10.64898/2026.08.10.743885) [A]
+- Ravishankar et al. 2024, Brief Bioinform — [doi:10.1093/bib/bbae646](https://doi.org/10.1093/bib/bbae646) [A]
+- Henriksen et al. 2023, Bioinformatics (NGSNGS) — [doi:10.1093/bioinformatics/btad041](https://doi.org/10.1093/bioinformatics/btad041) [A]
+- Hartmann & Westbury 2026, preprint (SCAR) — [doi:10.64898/2026.09.24.754018](https://doi.org/10.64898/2026.09.24.754018) [A]
+- Szymanski et al. 2025, Mol Biol Evol (quicksand) — [doi:10.1093/molbev/msaf305](https://doi.org/10.1093/molbev/msaf305) (PMC12684969) [P]
+- Sharif et al. 2026, Bioinformatics (DNAharvester) — [doi:10.1093/bioinformatics/btag782](https://doi.org/10.1093/bioinformatics/btag782) [A]
+- Pochon et al. 2023, Genome Biol (aMeta) — [doi:10.1186/s13059-023-03083-9](https://doi.org/10.1186/s13059-023-03083-9) (PMC10591440) [P]
+- nf-core/eager #181, #324, #989, #1233; nf-core/modules #13913 [R]
+- damageprofiler-rs — https://github.com/apeltzer/damageprofiler-rs, issues #46, #56, #60, #71 [R]
+- PMDtools issues — https://github.com/pontussk/PMDtools/issues (issue text only) [R]
+- ngsBriggs #1, metaDMG-cpp, AuthentiCT, PyDamage, mapDamage, DamageProfiler, bamdam (PyPI) — repository, release and issue pages [R]
+- Galaxy Tool Shed search for PMDtools [R]
+
+All DOIs in this section and in section 8's additions were checked against Crossref on 2026-12-20.
