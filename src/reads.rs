@@ -123,15 +123,9 @@ pub fn process(
     damage: Option<&mut DamageCounts>,
     pattern: Option<&mut PatternCounts>,
 ) -> Result<Outcome, String> {
-    let fields = Fields {
-        flags: &|| record.flags(),
-        mapping_quality: &|| record.mapping_quality().transpose(),
-        cigar: &|| record.cigar().iter().collect(),
-        sequence: &|| record.sequence().iter().collect(),
-        quality_scores: &|| record.quality_scores().iter().collect(),
-        md: &|| record.data().get(&Tag::MISMATCHED_POSITIONS),
-    };
-    process_fields(&fields, settings, filters, reference, damage, pattern)
+    with_fields(record, |fields| {
+        process_fields(fields, settings, filters, reference, damage, pattern)
+    })
 }
 
 /// [`process`] for a BAM record, reading its fields directly instead of through the generic
@@ -144,15 +138,66 @@ pub fn process_bam(
     damage: Option<&mut DamageCounts>,
     pattern: Option<&mut PatternCounts>,
 ) -> Result<Outcome, String> {
-    let fields = Fields {
+    with_bam_fields(record, |fields| {
+        process_fields(fields, settings, filters, reference, damage, pattern)
+    })
+}
+
+/// Whether [`process`] skips a mapped read without its reference bases or its SEQ bases: a
+/// `--skip-flags` flag, or any skip reason it finds before scoring (#165). A read it rejects as
+/// invalid is not skipped. (Unmapped reads never get a reference window.)
+///
+/// A skipped read needs no reference window, so with `-r` one whose window cannot be fetched (it
+/// runs past the end of its reference sequence, or `-r` lacks that sequence) is skipped as it is
+/// without `-r`. Reading only the SEQ length keeps this safe for CRAM reads past their reference
+/// end, whose bases noodles cannot rebuild (audit finding B9).
+pub fn skipped_before_scoring(
+    record: &dyn Record,
+    settings: &Settings,
+    filters: &ReadFilters,
+) -> bool {
+    with_fields(record, |fields| skipped_fields(fields, settings, filters))
+}
+
+/// [`skipped_before_scoring`] for a BAM record, with the fields [`process_bam`] reads.
+pub fn skipped_before_scoring_bam(
+    record: &noodles::bam::Record,
+    settings: &Settings,
+    filters: &ReadFilters,
+) -> bool {
+    with_bam_fields(record, |fields| skipped_fields(fields, settings, filters))
+}
+
+fn skipped_fields(record: &Fields<'_>, settings: &Settings, filters: &ReadFilters) -> bool {
+    let Ok(flags) = (record.flags)() else {
+        return false;
+    };
+    flags.bits() & filters.skip_flags != 0
+        || matches!(checks(record, settings, filters), Ok(Err(_)))
+}
+
+fn with_fields<T>(record: &dyn Record, f: impl FnOnce(&Fields<'_>) -> T) -> T {
+    f(&Fields {
+        flags: &|| record.flags(),
+        mapping_quality: &|| record.mapping_quality().transpose(),
+        cigar: &|| record.cigar().iter().collect(),
+        sequence_len: &|| record.sequence().len(),
+        sequence: &|| record.sequence().iter().collect(),
+        quality_scores: &|| record.quality_scores().iter().collect(),
+        md: &|| record.data().get(&Tag::MISMATCHED_POSITIONS),
+    })
+}
+
+fn with_bam_fields<T>(record: &noodles::bam::Record, f: impl FnOnce(&Fields<'_>) -> T) -> T {
+    f(&Fields {
         flags: &|| Ok(record.flags()),
         mapping_quality: &|| Ok(record.mapping_quality()),
         cigar: &|| record.cigar().iter().collect(),
+        sequence_len: &|| record.sequence().len(),
         sequence: &|| bam_bases(record.sequence()),
         quality_scores: &|| Ok(record.quality_scores().as_ref().to_vec()),
         md: &|| record.data().get(&Tag::MISMATCHED_POSITIONS),
-    };
-    process_fields(&fields, settings, filters, reference, damage, pattern)
+    })
 }
 
 /// A BAM record's bases, decoded two per byte from their 4-bit packing; the same bases as
@@ -178,6 +223,8 @@ struct Fields<'a> {
     mapping_quality:
         Field<'a, std::io::Result<Option<noodles::sam::alignment::record::MappingQuality>>>,
     cigar: Field<'a, std::io::Result<Vec<noodles::sam::alignment::record::cigar::Op>>>,
+    /// The SEQ length, without decoding the bases.
+    sequence_len: Field<'a, usize>,
     sequence: Field<'a, Vec<u8>>,
     quality_scores: Field<'a, std::io::Result<Vec<u8>>>,
     md: Field<'a, Option<std::io::Result<Value<'a>>>>,
@@ -230,65 +277,11 @@ fn score_fields(
     pattern: Option<&mut PatternCounts>,
 ) -> Result<Outcome, String> {
     let flags = (record.flags)().map_err(|e| format!("invalid FLAG: {e}"))?;
-    // A missing mapping quality (255) is kept by any threshold, as in PMDtools.
-    let mapq = match (record.mapping_quality)().map_err(|e| format!("invalid MAPQ: {e}"))? {
-        Some(m) => m.get(),
-        None => 255,
+    let Checked { cigar, qual } = match checks(record, settings, filters)? {
+        Ok(checked) => checked,
+        Err(reason) => return Ok(Outcome::Skipped(reason)),
     };
-    if mapq < filters.min_mapq {
-        return Ok(Outcome::Skipped(SkipReason::LowMapq));
-    }
-
-    let mut cigar = Vec::new();
-    for op in (record.cigar)().map_err(|e| format!("invalid CIGAR: {e}"))? {
-        let n = op.len();
-        cigar.push(match op.kind() {
-            Kind::Match => CigarOp::Match(n),
-            Kind::SequenceMatch => CigarOp::SequenceMatch(n),
-            Kind::SequenceMismatch => CigarOp::SequenceMismatch(n),
-            Kind::Insertion => CigarOp::Insertion(n),
-            Kind::Deletion => CigarOp::Deletion(n),
-            Kind::SoftClip => CigarOp::SoftClip(n),
-            Kind::HardClip => CigarOp::HardClip(n),
-            Kind::Skip | Kind::Pad => CigarOp::Unsupported,
-        });
-    }
-    if cigar.contains(&CigarOp::Unsupported) {
-        return Ok(Outcome::Skipped(SkipReason::UnsupportedCigar));
-    }
-    let has = |f: fn(&CigarOp) -> bool| cigar.iter().any(f);
-    if filters.no_clips && has(|op| matches!(op, CigarOp::SoftClip(_) | CigarOp::HardClip(_))) {
-        return Ok(Outcome::Skipped(SkipReason::Clipped));
-    }
-    // PMDtools drops every read with a hard clip, whatever its flags, with the message it gives
-    // for `N` and `P` (docs/blackbox.md 1.6f, audit finding B6). Default mode scores them (D3).
-    if settings.pmdtools_compat && has(|op| matches!(op, CigarOp::HardClip(_))) {
-        return Ok(Outcome::Skipped(SkipReason::UnsupportedCigar));
-    }
-    if filters.no_indels && has(|op| matches!(op, CigarOp::Insertion(_) | CigarOp::Deletion(_))) {
-        return Ok(Outcome::Skipped(SkipReason::Indel));
-    }
-
     let seq = (record.sequence)();
-    if seq.is_empty() {
-        return Ok(Outcome::Skipped(SkipReason::NoSequence));
-    }
-    let qual = (record.quality_scores)().map_err(|e| format!("invalid QUAL: {e}"))?;
-    if qual.is_empty() || qual.iter().all(|&q| q == 255) {
-        return Ok(Outcome::Skipped(SkipReason::NoQualities));
-    }
-    if qual.len() != seq.len() {
-        return Err(format!(
-            "QUAL has {} values but SEQ has {} bases",
-            qual.len(),
-            seq.len()
-        ));
-    }
-    // PMDtools drops a read whose SEQ is 1 base, silently, whatever its CIGAR or flags
-    // (docs/blackbox.md 1.6g, audit finding B8). Default mode scores it.
-    if settings.pmdtools_compat && seq.len() == 1 {
-        return Ok(Outcome::Skipped(SkipReason::TooShort));
-    }
 
     let reverse = flags.is_reverse_complemented();
     // `refs` is the correct reconstruction; with compat, scoring and the damage tables use
@@ -385,6 +378,80 @@ fn score_fields(
         length: seq.len(),
         md: md_check,
     })
+}
+
+/// A read that passed the checks before scoring: its CIGAR and QUAL.
+struct Checked {
+    cigar: Vec<CigarOp>,
+    qual: Vec<u8>,
+}
+
+/// The checks before scoring, which need neither the reference nor the SEQ bases: the read's
+/// CIGAR and QUAL to score it with, or why it is skipped. `Err` means invalid input.
+fn checks(
+    record: &Fields<'_>,
+    settings: &Settings,
+    filters: &ReadFilters,
+) -> Result<Result<Checked, SkipReason>, String> {
+    // A missing mapping quality (255) is kept by any threshold, as in PMDtools.
+    let mapq = match (record.mapping_quality)().map_err(|e| format!("invalid MAPQ: {e}"))? {
+        Some(m) => m.get(),
+        None => 255,
+    };
+    if mapq < filters.min_mapq {
+        return Ok(Err(SkipReason::LowMapq));
+    }
+
+    let mut cigar = Vec::new();
+    for op in (record.cigar)().map_err(|e| format!("invalid CIGAR: {e}"))? {
+        let n = op.len();
+        cigar.push(match op.kind() {
+            Kind::Match => CigarOp::Match(n),
+            Kind::SequenceMatch => CigarOp::SequenceMatch(n),
+            Kind::SequenceMismatch => CigarOp::SequenceMismatch(n),
+            Kind::Insertion => CigarOp::Insertion(n),
+            Kind::Deletion => CigarOp::Deletion(n),
+            Kind::SoftClip => CigarOp::SoftClip(n),
+            Kind::HardClip => CigarOp::HardClip(n),
+            Kind::Skip | Kind::Pad => CigarOp::Unsupported,
+        });
+    }
+    if cigar.contains(&CigarOp::Unsupported) {
+        return Ok(Err(SkipReason::UnsupportedCigar));
+    }
+    let has = |f: fn(&CigarOp) -> bool| cigar.iter().any(f);
+    if filters.no_clips && has(|op| matches!(op, CigarOp::SoftClip(_) | CigarOp::HardClip(_))) {
+        return Ok(Err(SkipReason::Clipped));
+    }
+    // PMDtools drops every read with a hard clip, whatever its flags, with the message it gives
+    // for `N` and `P` (docs/blackbox.md 1.6f, audit finding B6). Default mode scores them (D3).
+    if settings.pmdtools_compat && has(|op| matches!(op, CigarOp::HardClip(_))) {
+        return Ok(Err(SkipReason::UnsupportedCigar));
+    }
+    if filters.no_indels && has(|op| matches!(op, CigarOp::Insertion(_) | CigarOp::Deletion(_))) {
+        return Ok(Err(SkipReason::Indel));
+    }
+
+    let seq_len = (record.sequence_len)();
+    if seq_len == 0 {
+        return Ok(Err(SkipReason::NoSequence));
+    }
+    let qual = (record.quality_scores)().map_err(|e| format!("invalid QUAL: {e}"))?;
+    if qual.is_empty() || qual.iter().all(|&q| q == 255) {
+        return Ok(Err(SkipReason::NoQualities));
+    }
+    if qual.len() != seq_len {
+        return Err(format!(
+            "QUAL has {} values but SEQ has {seq_len} bases",
+            qual.len()
+        ));
+    }
+    // PMDtools drops a read whose SEQ is 1 base, silently, whatever its CIGAR or flags
+    // (docs/blackbox.md 1.6g, audit finding B8). Default mode scores it.
+    if settings.pmdtools_compat && seq_len == 1 {
+        return Ok(Err(SkipReason::TooShort));
+    }
+    Ok(Ok(Checked { cigar, qual }))
 }
 
 #[cfg(test)]

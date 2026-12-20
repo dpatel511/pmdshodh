@@ -199,6 +199,9 @@ pub fn reference_sequence_id(container: &cram::io::reader::Container) -> Option<
 /// Decode containers on the pool and pass their records to `each`, one container per task, with
 /// each record's reference window (alignment start, CIGAR reference span; uppercase; `None` if
 /// unmapped) and that container's state, made by `new`. The states come back in input order.
+/// The window is an error if it cannot be taken (the read runs past the end of its reference
+/// sequence, or that sequence is not in the repository); `each` must not convert such a record,
+/// as noodles panics rebuilding its bases (audit finding B9).
 ///
 /// Records are handled where they are decoded, so a container's decoded records need not be kept
 /// or copied (#121). Only the first `limit` records of all the containers are decoded and passed
@@ -211,7 +214,8 @@ pub fn decode<S: Send>(
     repository: &fasta::Repository,
     header: &sam::Header,
     new: impl Fn() -> S + Sync,
-    each: impl Fn(&mut S, &dyn sam::alignment::Record, Option<&[u8]>) -> io::Result<()> + Sync,
+    each: impl Fn(&mut S, &dyn sam::alignment::Record, io::Result<Option<&[u8]>>) -> io::Result<()>
+    + Sync,
 ) -> io::Result<Vec<S>> {
     let mut before = 0;
     let tasks: Vec<_> = containers
@@ -246,7 +250,7 @@ fn decode_container<S>(
     repository: &fasta::Repository,
     header: &sam::Header,
     state: &mut S,
-    each: &impl Fn(&mut S, &dyn sam::alignment::Record, Option<&[u8]>) -> io::Result<()>,
+    each: &impl Fn(&mut S, &dyn sam::alignment::Record, io::Result<Option<&[u8]>>) -> io::Result<()>,
 ) -> io::Result<()> {
     if passed == 0 {
         return Ok(());
@@ -292,8 +296,10 @@ fn decode_container<S>(
             };
             // The window comes first: it checks that a mapped read ends within its reference
             // sequence, and converting one that does not panics in noodles (audit finding B9).
-            let window = window(&record, header, repository, &mut sequence).map_err(in_record)?;
-            let bases = window.map(|w| &sequence.as_ref().unwrap().1.as_ref().as_ref()[w]);
+            // `each` gets its error, and decides whether the read is at fault (#165).
+            let window = window(&record, header, repository, &mut sequence);
+            let bases =
+                window.map(|w| w.map(|w| &sequence.as_ref().unwrap().1.as_ref().as_ref()[w]));
             each(state, &record, bases).map_err(in_record)?;
         }
     }
@@ -397,6 +403,7 @@ mod tests {
                 &header,
                 Vec::new,
                 |state, record, window| {
+                    let window = window?;
                     let record = RecordBuf::try_from_alignment_record(&header, record)?;
                     state.push((record, window.map(<[u8]>::to_vec)));
                     Ok(())

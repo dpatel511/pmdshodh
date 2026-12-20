@@ -6,12 +6,16 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+### Changed
+- With `-r`, a read that is skipped anyway is no longer an input error when it runs past the end of its reference sequence; it is skipped as it is without `-r`, and the run exits 0 ([#165](https://github.com/dpatel511/pmdshodh/issues/165)). This covers reads skipped by `-m`, `--skip-flags`, `--no-clips` or `--no-indels`, for having no SEQ or no qualities, and, with `--pmdtools-compat`, for a hard clip or a one-base SEQ. Before, such a read stopped the run with exit 2 (`alignment ends at … but reference sequence … has … bases`); [#140](https://github.com/dpatel511/pmdshodh/issues/140) already did this for reads with `N` or `P` in their CIGAR. The same holds for a skipped read on a reference sequence that `-r` lacks, which stopped the run with `reference has no sequence named …`. A read that would be scored is still an input error in both cases, so no read is scored without its reference. The same applies to CRAM input. Outputs for other input are unchanged.
+
 ### Fixed
 - An output named `/dev/stdout`, `/dev/stderr`, `/dev/fd/1`, `/dev/fd/2`, `/proc/self/fd/1` or `/proc/self/fd/2` is now written to pmdshodh's own open stream, as `-` is ([#163](https://github.com/dpatel511/pmdshodh/issues/163)). When that stream was redirected to a regular file, the output was written under a temporary name and renamed over the file, with exit 0: whatever the file held before was lost (`>> file`, `2>> log`), and what the shell wrote afterwards went to the old, unlinked file and was lost too. `filter -o /dev/stdout > out.bam` stopped with "cannot tell the output format"; it now writes BAM, as `-o -` does. Other descriptors (`/dev/fd/3` with `3>> file`) are appended to in place.
 - CRAM input with more than one error: the error reported is now the first in the input with any `-@`, as with one thread and with SAM or BAM input ([#164](https://github.com/dpatel511/pmdshodh/issues/164)). The exit status was already 2. From 2 threads up, a later error could be reported instead:
   - a later bad record, from containers decoded at the same time, which one depending on timing;
   - a later container that was cut short;
   - a later container whose reference sequence was missing from `-r`, or did not match the header's `M5` checksum.
+- The CRAM fuzz target compiles again; it still used the reference loading API from before the #164 fix.
 - Two outputs on one stream are refused (exit 2) whatever they are called, as two `-` already were ([#136](https://github.com/dpatel511/pmdshodh/issues/136)): for example `filter -o - --summary /dev/stdout`, whose BAM and JSON ended up in one file, or `score --summary /dev/stdout` without `-o`. The message names both outputs.
 
 ## [0.4.3] - 2026-12-18

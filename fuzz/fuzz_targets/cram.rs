@@ -15,7 +15,7 @@ use libfuzzer_sys::fuzz_target;
 use pmdshodh::cram::{Reader, decode, reference_sequence_id};
 use pmdshodh::model::Params;
 use pmdshodh::reads::{Outcome, ReadFilters, process};
-use pmdshodh::reference::Reference;
+use pmdshodh::reference::{CramBatchReference, Reference};
 use pmdshodh::sites::{Library, Settings, Treatment};
 
 const FASTAS: [&str; 2] = [
@@ -91,10 +91,18 @@ fuzz_target!(|data: &[u8]| {
             .iter()
             .filter_map(reference_sequence_id)
             .collect();
-        let Ok((repository, _md5_checks)) = reference.cram_batch(&header, &ids) else {
+        let CramBatchReference {
+            repository,
+            failed: None,
+            ..
+        } = reference.cram_batch(&header, &ids)
+        else {
             return;
         };
-        let score = |_: &mut (), record: &dyn noodles::sam::alignment::Record, window: Option<&[u8]>| {
+        let score = |_: &mut (),
+                     record: &dyn noodles::sam::alignment::Record,
+                     window: std::io::Result<Option<&[u8]>>| {
+            let window = window?;
             for pmdtools_compat in [false, true] {
                 let settings = Settings {
                     library: Library::DoubleStranded,
