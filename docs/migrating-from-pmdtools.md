@@ -1,6 +1,6 @@
 # Migrating from PMDtools
 
-pmdshodh uses the scoring model of PMDtools 0.60 and accepts PMDtools option names as aliases. This page maps each PMDtools option to its pmdshodh equivalent. For a first run, see the [user guide](user-guide.md). It describes the main branch; `--skip-flags` is listed under `[Unreleased]` in the [CHANGELOG](../CHANGELOG.md).
+pmdshodh uses the scoring model of PMDtools 0.60 and accepts PMDtools option names as aliases. This page maps each PMDtools option to its pmdshodh equivalent. For a first run, see the [user guide](user-guide.md). It describes the latest release; changes made since are listed under `[Unreleased]` in the [CHANGELOG](../CHANGELOG.md).
 
 ## A typical pipeline
 

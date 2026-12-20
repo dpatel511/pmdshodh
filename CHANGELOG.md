@@ -18,6 +18,9 @@ Changes to the JSON run summary are listed with its `format_version`.
 - The CRAM fuzz target compiles again; it still used the reference loading API from before the #164 fix.
 - Two outputs on one stream are refused (exit 2) whatever they are called, as two `-` already were ([#136](https://github.com/dpatel511/pmdshodh/issues/136)): for example `filter -o - --summary /dev/stdout`, whose BAM and JSON ended up in one file, or `score --summary /dev/stdout` without `-o`. The message names both outputs.
 
+### Documentation
+- Statements out of date since 0.4.0 are fixed or dated ([#166](https://github.com/dpatel511/pmdshodh/issues/166)). The user guide and the PMDtools migration page no longer say that `--skip-flags` and the other 0.4.0 additions are unreleased. In the README, the CRAM speed and memory numbers and the benchmark line say they were measured with 0.2.1 on 2026-11-17, and the single-stranded line lists the four real libraries tested. `docs/status-2026-11-24.md` is marked as superseded, and the roadmap records the milestone 20 rerun on 0.4.3.
+
 ## [0.4.3] - 2026-12-18
 
 Speed and memory fixes (GitHub milestone 0.4.3), noodles 0.121, and serde_json 1.0.157, which clears three RustSec advisories that did not affect pmdshodh. Outputs for valid input are unchanged from 0.4.2: scores, kept reads, headers apart from `@PG`, and JSON summaries apart from the version. `-r` on unsorted input is about 90 times faster, scoring takes about a quarter fewer instructions, and CRAM input takes about a fifth less CPU time. Two input edge cases change (see Fixed). The minimum supported Rust version rises from 1.91 to 1.99, which only matters when building from source.

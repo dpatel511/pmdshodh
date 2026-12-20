@@ -1,6 +1,6 @@
 # User guide
 
-How to run pmdshodh on a real library. The [README](../README.md) has every option and output; this page gives the order to do things in. It describes the main branch: `--skip-flags`, the damage-pattern note, the counts at thresholds 1, 2, 3 and 5, and the aligner tests are listed under `[Unreleased]` in the [CHANGELOG](../CHANGELOG.md) and are not in a released version yet. Coming from PMDtools? See [migrating from PMDtools](migrating-from-pmdtools.md).
+How to run pmdshodh on a real library. The [README](../README.md) has every option and output; this page gives the order to do things in. It describes the latest release; changes made since are listed under `[Unreleased]` in the [CHANGELOG](../CHANGELOG.md). Coming from PMDtools? See [migrating from PMDtools](migrating-from-pmdtools.md).
 
 ## 1. Install
 
