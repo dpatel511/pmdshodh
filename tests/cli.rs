@@ -2088,6 +2088,173 @@ fn cram_read_past_its_reference_end_is_an_input_error() {
     );
 }
 
+/// With more than one bad record in a CRAM, the error named a later one from 2 threads up, which
+/// one depending on timing: containers were decoded in parallel, and the first error met in time
+/// was reported (#164). It is now the first bad record in the file, as with one thread and with
+/// SAM or BAM. tests/data/past_ends.{cram,fa,fa.fai} are synthetic: a random 3,000-base reference
+/// `c` and 2,400 reads `r0`… of 30M in 8 containers of 300 (`samtools view -C --no-PG
+/// --output-fmt-option no_ref=1 --output-fmt-option seqs_per_slice=300 --output-fmt-option
+/// slices_per_container=1`, samtools 1.25, then `samtools reheader --no-PG` to drop the header's UR
+/// path). The last read of the first container and the first read of each later one start at
+/// 2,991, so they end past the reference.
+#[test]
+fn cram_error_names_the_first_bad_record_with_any_thread_count() {
+    let (fa, cram) = (data("past_ends.fa"), data("past_ends.cram"));
+    for round in 0..5 {
+        for threads in ["1", "2", "4", "8", "16"] {
+            let o = run(&["score", "-@", threads, "-r", s(&fa), s(&cram), "-o", "-"]);
+            assert_eq!(o.status.code(), Some(2), "-@ {threads}: {}", stderr(&o));
+            assert_eq!(
+                stderr(&o),
+                "pmdshodh: error: record 300 (read r299): alignment ends at 3019 but reference \
+                 sequence c has 3000 bases\n",
+                "-@ {threads}, round {round}"
+            );
+        }
+    }
+}
+
+/// Before a CRAM batch (one container per thread) is decoded, its containers are read and their
+/// reference sequences loaded and checked against the header's `M5`. An error there was reported
+/// before a bad record in an earlier container of the batch, so the error named depended on -@
+/// (#164). The earlier containers are now decoded first, and the held error is reported only if
+/// they decode without one: the message is the one a single thread gives.
+///
+/// tests/data/two_refs_{bad,ok}.cram are synthetic: 300 reads `a0`… of 30M on `c` and 300 `b0`… on
+/// `d` (random 3,000-base sequences, two_refs.fa), one container each (`samtools view -C --no-PG
+/// --output-fmt-option no_ref=1 --output-fmt-option seqs_per_slice=300 --output-fmt-option
+/// slices_per_container=1`, samtools 1.25), then `samtools reheader --no-PG` with `M5` tags of
+/// two_refs.fa. In `bad`, `a299` starts at 2,991, so it ends past `c`. two_refs_c.fa has only `c`;
+/// two_refs_wrong_d.fa has another random `d`.
+#[test]
+fn cram_batch_errors_come_after_earlier_containers() {
+    let dir = tmp_dir("cram_batch_errors");
+    let cut = |name: &str, keep: fn(usize) -> usize| {
+        let bytes = fs::read(data(name)).unwrap();
+        let path = dir.join(format!("cut_{name}"));
+        fs::write(&path, &bytes[..keep(bytes.len())]).unwrap();
+        path
+    };
+    // Cut inside the fifth of eight containers, and inside the second of two.
+    let past_ends_cut = cut("past_ends.cram", |n| n * 5 / 8);
+    let ok_cut = cut("two_refs_ok.cram", |n| n - 50);
+    let (bad, ok) = (data("two_refs_bad.cram"), data("two_refs_ok.cram"));
+    let (c_only, wrong_d) = (data("two_refs_c.fa"), data("two_refs_wrong_d.fa"));
+    let first_bad = |read: &str, record: u32| {
+        format!(
+            "pmdshodh: error: record {record} (read {read}): alignment ends at 3019 but reference \
+             sequence c has 3000 bases\n"
+        )
+    };
+    let cases: Vec<(PathBuf, PathBuf, Option<String>)> = vec![
+        // A later container is cut short.
+        (
+            data("past_ends.fa"),
+            past_ends_cut,
+            Some(first_bad("r299", 300)),
+        ),
+        // A later container's sequence is not in the reference.
+        (c_only.clone(), bad.clone(), Some(first_bad("a299", 300))),
+        // A later container's sequence does not match its M5.
+        (wrong_d.clone(), bad.clone(), Some(first_bad("a299", 300))),
+        // Without a bad record before them, the same errors as with one thread.
+        (data("two_refs.fa"), ok_cut, None),
+        (c_only, ok.clone(), None),
+        (wrong_d, ok.clone(), None),
+    ];
+    for (fa, cram, expected) in cases {
+        let one = run(&["score", "-@", "1", "-r", s(&fa), s(&cram), "-o", "-"]);
+        assert_eq!(one.status.code(), Some(2), "{cram:?}: {}", stderr(&one));
+        if let Some(expected) = &expected {
+            assert_eq!(&stderr(&one), expected, "{cram:?} with {fa:?}, -@ 1");
+        }
+        for threads in ["2", "4", "8"] {
+            let o = run(&["score", "-@", threads, "-r", s(&fa), s(&cram), "-o", "-"]);
+            assert_eq!(o.status.code(), Some(2), "{cram:?}: {}", stderr(&o));
+            assert_eq!(
+                stderr(&o),
+                stderr(&one),
+                "{cram:?} with {fa:?}, -@ {threads}"
+            );
+        }
+    }
+    // The complete reference reads both files without error.
+    let o = run(&[
+        "score",
+        "-@",
+        "4",
+        "-r",
+        s(&data("two_refs.fa")),
+        s(&ok),
+        "-o",
+        "-",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 601);
+}
+
+/// As above for containers with reads on several reference sequences (as samtools writes for
+/// many small contigs), whose sequences are loaded while decoding (#164). The four containers
+/// hold two of contigs `m0`..`m7` each; in `mixed_refs_bad.cram` the last read on `m1`
+/// (record 20) runs past its end.
+#[test]
+fn cram_errors_in_mixed_reference_containers_come_in_input_order() {
+    let (bad, ok) = (data("mixed_refs_bad.cram"), data("mixed_refs_ok.cram"));
+    let b = fs::read(&bad).unwrap();
+    let (_, mut o, _) = cram_container(&b, 26);
+    let mut mixed = 0;
+    while o < b.len() {
+        // Reference sequence ID -2 (ITF8): several reference sequences.
+        mixed += usize::from(b[o + 4..o + 9] == [0xff, 0xff, 0xff, 0xff, 0x0e]);
+        o = cram_container(&b, o).1;
+    }
+    assert_eq!(mixed, 4, "the fixture's containers are not multi-reference");
+    let dir = tmp_dir("cram_mixed_errors");
+    let cut = |path: &Path| {
+        let bytes = fs::read(path).unwrap();
+        let cut = dir.join(path.file_name().unwrap());
+        // Inside the third of four containers.
+        fs::write(&cut, &bytes[..bytes.len() * 5 / 8]).unwrap();
+        cut
+    };
+    let (fa, no_m6, wrong_m6) = (
+        data("mixed_refs.fa"),
+        data("mixed_refs_no_m6.fa"),
+        data("mixed_refs_wrong_m6.fa"),
+    );
+    let first_bad = "pmdshodh: error: record 20 (read x19): alignment ends at 319 but reference \
+                     sequence m1 has 300 bases\n";
+    let cases: Vec<(&PathBuf, PathBuf, Option<&str>)> = vec![
+        // A later container is cut short, its sequence is missing, or it does not match its M5.
+        (&fa, cut(&bad), Some(first_bad)),
+        (&no_m6, bad.clone(), Some(first_bad)),
+        (&wrong_m6, bad.clone(), Some(first_bad)),
+        // Without a bad record before them, the same errors as with one thread.
+        (&fa, cut(&ok), None),
+        (&no_m6, ok.clone(), None),
+        (&wrong_m6, ok.clone(), None),
+    ];
+    for (fa, cram, expected) in cases {
+        let one = run(&["score", "-@", "1", "-r", s(fa), s(&cram), "-o", "-"]);
+        assert_eq!(one.status.code(), Some(2), "{cram:?}: {}", stderr(&one));
+        if let Some(expected) = expected {
+            assert_eq!(stderr(&one), expected, "{cram:?} with {fa:?}, -@ 1");
+        }
+        for threads in ["2", "4", "8"] {
+            let o = run(&["score", "-@", threads, "-r", s(fa), s(&cram), "-o", "-"]);
+            assert_eq!(o.status.code(), Some(2), "{cram:?}: {}", stderr(&o));
+            assert_eq!(
+                stderr(&o),
+                stderr(&one),
+                "{cram:?} with {fa:?}, -@ {threads}"
+            );
+        }
+    }
+    let o = run(&["score", "-@", "4", "-r", s(&fa), s(&ok), "-o", "-"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 81);
+}
+
 /// An ITF8 integer (CRAM 3 §2.3) at `*o`.
 fn itf8(b: &[u8], o: &mut usize) -> u32 {
     let extra = b[*o].leading_ones().min(4) as usize;

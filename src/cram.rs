@@ -223,14 +223,18 @@ pub fn decode<S: Send>(
             task
         })
         .collect();
-    tasks
+    // Collected in input order before the first error is taken: collecting straight into a
+    // `Result` returns whichever error the pool meets first, which depends on timing and could
+    // name a later record than one thread does (#164).
+    let states: Vec<io::Result<S>> = tasks
         .into_par_iter()
         .map(|(c, passed, first)| {
             let mut state = new();
             decode_container(c, passed, first, repository, header, &mut state, &each)?;
             Ok(state)
         })
-        .collect()
+        .collect();
+    states.into_iter().collect()
 }
 
 /// As noodles' `cram::io::BufReader` decodes a container, passing the first `passed` records on

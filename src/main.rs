@@ -501,7 +501,9 @@ struct SummaryArgs {
 #[allow(clippy::large_enum_variant)]
 enum InputReader {
     Alignment(alignment::io::Reader<Box<dyn Read + Send>>),
-    Cram(pmdshodh::cram::Reader),
+    /// With the error of a later container held back until the containers before it are decoded
+    /// (see `read_cram_batch`).
+    Cram(pmdshodh::cram::Reader, Option<Failure>),
 }
 type AlignmentRecord = alignment::Record;
 
@@ -596,7 +598,7 @@ fn open_alignments(
         let header = reader.read_header().map_err(invalid_header)?;
         r.enable_cram(p, &header)
             .map_err(|e| reference_error(p, e))?;
-        (InputReader::Cram(reader), header)
+        (InputReader::Cram(reader, None), header)
     } else {
         use noodles_util::alignment::io::Format;
         // noodles reads a BAM header with a second copy of its reference sequences (#110).
@@ -825,9 +827,9 @@ struct CramPart {
 struct CramBatch {
     containers: Vec<noodles::cram::io::reader::Container>,
     repository: noodles::fasta::Repository,
-    /// `M5` checks of the reference sequences this batch loaded; all must pass before its records
-    /// are used.
-    checks: std::sync::Mutex<Vec<pmdshodh::reference::Md5Check>>,
+    /// `M5` checks of the reference sequences this batch loaded, each with the first container
+    /// that needs its sequence; a container is decoded only after the checks up to it pass.
+    checks: std::sync::Mutex<Vec<(usize, pmdshodh::reference::Md5Check)>>,
     /// Records kept (fewer than decoded when `max_reads` ends in this batch).
     keep: usize,
     /// Records before this batch.
@@ -865,11 +867,19 @@ impl Batch {
         // Errors name the record or container (decoding) or the reference sequence (M5 checks), not
         // the batch, which depends on the thread count (#133).
         let error = |e: io::Error| Failure::Input(e.to_string());
-        for check in c.checks.into_inner().unwrap() {
-            pmdshodh::bgzf::wait_for(&check)
-                .unwrap_or_else(|| Err(io::Error::other("M5 check stopped")))
-                .map_err(error)?;
+        // A failed check stops the batch at the first container that needs its sequence; the
+        // containers before it are decoded first, and their errors reported first (#164).
+        let mut failed: Option<(usize, io::Error)> = None;
+        for (k, check) in c.checks.into_inner().unwrap() {
+            let result = pmdshodh::bgzf::wait_for(&check)
+                .unwrap_or_else(|| Err(io::Error::other("M5 check stopped")));
+            if let Err(e) = result
+                && failed.as_ref().is_none_or(|(first, _)| k < *first)
+            {
+                failed = Some((k, e));
+            }
         }
+        let decoded = failed.as_ref().map_or(c.containers.len(), |(k, _)| *k);
         let new = || CramPart {
             records: Vec::new(),
             outcomes: Vec::new(),
@@ -895,7 +905,7 @@ impl Batch {
             Ok(())
         };
         let parts = pmdshodh::cram::decode(
-            &c.containers,
+            &c.containers[..decoded],
             c.keep,
             c.first,
             &c.repository,
@@ -904,6 +914,9 @@ impl Batch {
             each,
         )
         .map_err(error)?;
+        if let Some((_, e)) = failed {
+            return Err(error(e));
+        }
         let mut scored = Vec::with_capacity(parts.len());
         for part in parts {
             self.records.extend(part.records);
@@ -929,8 +942,11 @@ fn read_batch(
 ) -> Result<Batch, Failure> {
     let reader = match reader {
         InputReader::Alignment(reader) => reader,
-        InputReader::Cram(reader) => {
-            return read_cram_batch(reader, header, reference, max_reads, n_read);
+        InputReader::Cram(reader, held) => {
+            if let Some(e) = held.take() {
+                return Err(e);
+            }
+            return read_cram_batch(reader, held, header, reference, max_reads, n_read);
         }
     };
     let mut batch = Batch {
@@ -966,8 +982,14 @@ fn read_batch(
 ///
 /// No container is read past `max_reads` (#133), and containers with no records are read past
 /// until one has records or the input ends (#132), so an empty batch is the end of the input.
+///
+/// A container that cannot be read, or whose reference sequence cannot be loaded, ends the batch
+/// before it, and its error goes to `held`, to be returned by the next call. The containers before
+/// it are decoded first, so an error in them is reported first, as with one thread, where a batch
+/// is one container (#164).
 fn read_cram_batch(
     reader: &mut pmdshodh::cram::Reader,
+    held: &mut Option<Failure>,
     header: &noodles::sam::Header,
     reference: &mut Option<Reference>,
     max_reads: Option<u64>,
@@ -988,28 +1010,53 @@ fn read_cram_batch(
     while (containers.len() < rayon::current_num_threads() || records == 0)
         && room.is_none_or(|r| records < r)
     {
-        let read = reader.read_containers(1).map_err(|e| {
-            Failure::Input(format!(
-                "CRAM container after record {}: {e}",
-                *n_read + records
-            ))
-        })?;
+        let read = match reader.read_containers(1) {
+            Ok(read) => read,
+            Err(e) => {
+                *held = Some(Failure::Input(format!(
+                    "CRAM container after record {}: {e}",
+                    *n_read + records
+                )));
+                break;
+            }
+        };
         let Some(container) = read.into_iter().next() else {
             break;
         };
         records += container.header().record_count() as u64;
         containers.push(container);
     }
-    let ids: Vec<usize> = containers
+    // The containers with a single reference sequence, and that sequence.
+    let (with_id, ids): (Vec<usize>, Vec<usize>) = containers
         .iter()
-        .filter_map(pmdshodh::cram::reference_sequence_id)
-        .collect();
-    let (repository, checks) = reference
+        .enumerate()
+        .filter_map(|(k, c)| Some((k, pmdshodh::cram::reference_sequence_id(c)?)))
+        .unzip();
+    let pmdshodh::reference::CramBatchReference {
+        repository,
+        checks,
+        failed,
+    } = reference
         .as_mut()
         .expect("CRAM input is opened with -r")
-        .cram_batch(header, &ids)
-        .map_err(|e| Failure::Input(format!("reference for the CRAM input: {e}")))?;
+        .cram_batch(header, &ids);
+    if let Some((i, e)) = failed {
+        // Earlier in the input than a container that could not be read, so reported first.
+        *held = Some(Failure::Input(format!("reference for the CRAM input: {e}")));
+        containers.truncate(with_id[i]);
+        records = containers
+            .iter()
+            .map(|c| c.header().record_count() as u64)
+            .sum();
+    }
+    let checks: Vec<_> = checks.into_iter().map(|(i, c)| (with_id[i], c)).collect();
     let keep = room.map_or(records, |r| records.min(r));
+    if keep == 0 {
+        // Only empty containers before the error: an empty batch would end the input.
+        if let Some(e) = held.take() {
+            return Err(e);
+        }
+    }
     if keep > 0 {
         batch.cram = Some(CramBatch {
             containers,
