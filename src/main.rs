@@ -857,35 +857,19 @@ impl Lines {
     }
 }
 
-/// Format the lines of a scored batch on the pool, in input order.
+/// Format the lines of a scored batch, in input order. With several threads this runs in the
+/// batch's scoring task, alongside the scoring of other batches.
 fn format_lines(records: &[AlignmentRecord], parts: &Scored, format: FormatLine) -> Lines {
-    use rayon::prelude::*;
-    let outcomes: Vec<&Result<Outcome, String>> =
-        parts.iter().flat_map(|(o, _, _)| o.iter()).collect();
-    let chunk = records.len().div_ceil(rayon::current_num_threads()).max(1);
-    let pieces: Vec<(Vec<u8>, Vec<usize>)> = records
-        .par_chunks(chunk)
-        .zip(outcomes.par_chunks(chunk))
-        .map(|(records, outcomes)| {
-            let mut bytes = Vec::new();
-            let mut ends = Vec::with_capacity(records.len());
-            for (record, outcome) in records.iter().zip(outcomes) {
-                if let Ok(Outcome::Scored { score, .. }) = outcome {
-                    format(record, score, &mut bytes);
-                }
-                ends.push(bytes.len());
-            }
-            (bytes, ends)
-        })
-        .collect();
+    let outcomes = parts.iter().flat_map(|(o, _, _)| o.iter());
     let mut lines = Lines {
-        bytes: Vec::with_capacity(pieces.iter().map(|(b, _)| b.len()).sum()),
+        bytes: Vec::new(),
         ends: Vec::with_capacity(records.len()),
     };
-    for (bytes, ends) in pieces {
-        let base = lines.bytes.len();
-        lines.ends.extend(ends.iter().map(|end| base + end));
-        lines.bytes.extend_from_slice(&bytes);
+    for (record, outcome) in records.iter().zip(outcomes) {
+        if let Ok(Outcome::Scored { score, .. }) = outcome {
+            format(record, score, &mut lines.bytes);
+        }
+        lines.ends.push(lines.bytes.len());
     }
     lines
 }
