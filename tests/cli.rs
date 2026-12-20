@@ -2114,6 +2114,85 @@ fn cram_error_names_the_first_bad_record_with_any_thread_count() {
     }
 }
 
+/// Before a CRAM batch (one container per thread) is decoded, its containers are read and their
+/// reference sequences loaded and checked against the header's `M5`. An error there was reported
+/// before a bad record in an earlier container of the batch, so the error named depended on -@
+/// (#164). The earlier containers are now decoded first, and the held error is reported only if
+/// they decode without one: the message is the one a single thread gives.
+///
+/// tests/data/two_refs_{bad,ok}.cram are synthetic: 300 reads `a0`… of 30M on `c` and 300 `b0`… on
+/// `d` (random 3,000-base sequences, two_refs.fa), one container each (`samtools view -C --no-PG
+/// --output-fmt-option no_ref=1 --output-fmt-option seqs_per_slice=300 --output-fmt-option
+/// slices_per_container=1`, samtools 1.25), then `samtools reheader --no-PG` with `M5` tags of
+/// two_refs.fa. In `bad`, `a299` starts at 2,991, so it ends past `c`. two_refs_c.fa has only `c`;
+/// two_refs_wrong_d.fa has another random `d`.
+#[test]
+fn cram_batch_errors_come_after_earlier_containers() {
+    let dir = tmp_dir("cram_batch_errors");
+    let cut = |name: &str, keep: fn(usize) -> usize| {
+        let bytes = fs::read(data(name)).unwrap();
+        let path = dir.join(format!("cut_{name}"));
+        fs::write(&path, &bytes[..keep(bytes.len())]).unwrap();
+        path
+    };
+    // Cut inside the fifth of eight containers, and inside the second of two.
+    let past_ends_cut = cut("past_ends.cram", |n| n * 5 / 8);
+    let ok_cut = cut("two_refs_ok.cram", |n| n - 50);
+    let (bad, ok) = (data("two_refs_bad.cram"), data("two_refs_ok.cram"));
+    let (c_only, wrong_d) = (data("two_refs_c.fa"), data("two_refs_wrong_d.fa"));
+    let first_bad = |read: &str, record: u32| {
+        format!(
+            "pmdshodh: error: record {record} (read {read}): alignment ends at 3019 but reference \
+             sequence c has 3000 bases\n"
+        )
+    };
+    let cases: Vec<(PathBuf, PathBuf, Option<String>)> = vec![
+        // A later container is cut short.
+        (
+            data("past_ends.fa"),
+            past_ends_cut,
+            Some(first_bad("r299", 300)),
+        ),
+        // A later container's sequence is not in the reference.
+        (c_only.clone(), bad.clone(), Some(first_bad("a299", 300))),
+        // A later container's sequence does not match its M5.
+        (wrong_d.clone(), bad.clone(), Some(first_bad("a299", 300))),
+        // Without a bad record before them, the same errors as with one thread.
+        (data("two_refs.fa"), ok_cut, None),
+        (c_only, ok.clone(), None),
+        (wrong_d, ok.clone(), None),
+    ];
+    for (fa, cram, expected) in cases {
+        let one = run(&["score", "-@", "1", "-r", s(&fa), s(&cram), "-o", "-"]);
+        assert_eq!(one.status.code(), Some(2), "{cram:?}: {}", stderr(&one));
+        if let Some(expected) = &expected {
+            assert_eq!(&stderr(&one), expected, "{cram:?} with {fa:?}, -@ 1");
+        }
+        for threads in ["2", "4", "8"] {
+            let o = run(&["score", "-@", threads, "-r", s(&fa), s(&cram), "-o", "-"]);
+            assert_eq!(o.status.code(), Some(2), "{cram:?}: {}", stderr(&o));
+            assert_eq!(
+                stderr(&o),
+                stderr(&one),
+                "{cram:?} with {fa:?}, -@ {threads}"
+            );
+        }
+    }
+    // The complete reference reads both files without error.
+    let o = run(&[
+        "score",
+        "-@",
+        "4",
+        "-r",
+        s(&data("two_refs.fa")),
+        s(&ok),
+        "-o",
+        "-",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 601);
+}
+
 /// An ITF8 integer (CRAM 3 §2.3) at `*o`.
 fn itf8(b: &[u8], o: &mut usize) -> u32 {
     let extra = b[*o].leading_ones().min(4) as usize;

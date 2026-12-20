@@ -8,7 +8,10 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ### Fixed
 - An output named `/dev/stdout`, `/dev/stderr`, `/dev/fd/1`, `/dev/fd/2`, `/proc/self/fd/1` or `/proc/self/fd/2` is now written to pmdshodh's own open stream, as `-` is ([#163](https://github.com/dpatel511/pmdshodh/issues/163)). When that stream was redirected to a regular file, the output was written under a temporary name and renamed over the file, with exit 0: whatever the file held before was lost (`>> file`, `2>> log`), and what the shell wrote afterwards went to the old, unlinked file and was lost too. `filter -o /dev/stdout > out.bam` stopped with "cannot tell the output format"; it now writes BAM, as `-o -` does. Other descriptors (`/dev/fd/3` with `3>> file`) are appended to in place.
-- CRAM input with more than one bad record: the error now names the first bad record with any `-@`, as one thread and SAM or BAM input do ([#164](https://github.com/dpatel511/pmdshodh/issues/164)). From 2 threads up, containers decoded at the same time could report a later record instead, which one depending on timing. The exit status was already 2.
+- CRAM input with more than one error: the error reported is now the first in the input with any `-@`, as with one thread and with SAM or BAM input ([#164](https://github.com/dpatel511/pmdshodh/issues/164)). The exit status was already 2. From 2 threads up, a later error could be reported instead:
+  - a later bad record, from containers decoded at the same time, which one depending on timing;
+  - a later container that was cut short;
+  - a later container whose reference sequence was missing from `-r`, or did not match the header's `M5` checksum.
 - Two outputs on one stream are refused (exit 2) whatever they are called, as two `-` already were ([#136](https://github.com/dpatel511/pmdshodh/issues/136)): for example `filter -o - --summary /dev/stdout`, whose BAM and JSON ended up in one file, or `score --summary /dev/stdout` without `-o`. The message names both outputs.
 
 ## [0.4.3] - 2026-12-18

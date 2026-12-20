@@ -280,6 +280,15 @@ fn read_checked<R: io::Read + io::Seek>(
     Ok(bases)
 }
 
+/// What [`Reference::cram_batch`] loaded for a batch of CRAM containers.
+pub struct CramBatchReference {
+    pub repository: fasta::Repository,
+    /// `M5` checks, each with the index in `ids` of the first container that needs its sequence.
+    pub checks: Vec<(usize, Md5Check)>,
+    /// The sequence that could not be loaded (its index in `ids`), and why; loading stopped there.
+    pub failed: Option<(usize, io::Error)>,
+}
+
 impl Reference {
     /// Open an indexed FASTA. Fails if the index is missing or unreadable.
     pub fn open(path: &Path) -> io::Result<Self> {
@@ -341,12 +350,17 @@ impl Reference {
     ///
     /// The sequences loaded here are checked against the header's `M5` on the thread pool (with
     /// one thread, right away), so the reading thread is not held up; the batch must not be used
-    /// until every returned check has passed.
+    /// until every returned check has passed. Each check comes with the index in `ids` of the
+    /// first container that needs its sequence.
+    ///
+    /// If a sequence cannot be loaded, loading stops there: the error comes with the index in
+    /// `ids` it is for, and the sequences before it are loaded and their checks returned, so the
+    /// containers before it can be decoded first (#164).
     pub fn cram_batch(
         &mut self,
         header: &noodles::sam::Header,
         ids: &[usize],
-    ) -> io::Result<(fasta::Repository, Vec<Md5Check>)> {
+    ) -> CramBatchReference {
         let c = self
             .cram
             .as_mut()
@@ -365,19 +379,32 @@ impl Reference {
             c.last = Some(last);
         }
         let mut checks = Vec::new();
-        for &id in ids {
+        for (i, &id) in ids.iter().enumerate() {
             if c.cached.contains(&id) {
                 continue;
             }
-            let (name, _) = header.reference_sequences().get_index(id).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "container reference sequence ID is not in the header",
-                )
-            })?;
-            let bases = c.loader.read(name)?;
-            *c.staged.lock().unwrap() = Some((name.to_vec(), bases));
-            let sequence = c.repository.get(name).transpose()?;
+            let mut load = || {
+                let (name, _) = header.reference_sequences().get_index(id).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "container reference sequence ID is not in the header",
+                    )
+                })?;
+                let bases = c.loader.read(name)?;
+                *c.staged.lock().unwrap() = Some((name.to_vec(), bases));
+                let sequence = c.repository.get(name).transpose()?;
+                Ok::<_, io::Error>((name, sequence))
+            };
+            let (name, sequence) = match load() {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    return CramBatchReference {
+                        repository: c.repository.clone(),
+                        checks,
+                        failed: Some((i, e)),
+                    };
+                }
+            };
             c.cached.insert(id);
             if let (Some(sequence), Some(expected)) = (
                 sequence,
@@ -393,10 +420,14 @@ impl Reference {
                 } else {
                     check();
                 }
-                checks.push(rx);
+                checks.push((i, rx));
             }
         }
-        Ok((c.repository.clone(), checks))
+        CramBatchReference {
+            repository: c.repository.clone(),
+            checks,
+            failed: None,
+        }
     }
 
     /// Length of the named sequence, if the reference has it.
@@ -679,7 +710,7 @@ AC
         let c = r.cram.as_ref().unwrap();
         c.repository.get(b"c2").unwrap().unwrap();
         c.loaded.store(CRAM_CACHED_BASES + 1, Ordering::Relaxed);
-        r.cram_batch(&header, &[]).unwrap();
+        assert!(r.cram_batch(&header, &[]).failed.is_none());
         let c = r.cram.as_ref().unwrap();
         assert_eq!(c.loaded.load(Ordering::Relaxed), 0);
         assert!(c.repository.is_empty());
