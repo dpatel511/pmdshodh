@@ -6,6 +6,10 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+### Fixed
+- An output named `/dev/stdout`, `/dev/stderr`, `/dev/fd/1`, `/dev/fd/2`, `/proc/self/fd/1` or `/proc/self/fd/2` is now written to pmdshodh's own open stream, as `-` is ([#163](https://github.com/dpatel511/pmdshodh/issues/163)). When that stream was redirected to a regular file, the output was written under a temporary name and renamed over the file, with exit 0: whatever the file held before was lost (`>> file`, `2>> log`), and what the shell wrote afterwards went to the old, unlinked file and was lost too. `filter -o /dev/stdout > out.bam` stopped with "cannot tell the output format"; it now writes BAM, as `-o -` does. Other descriptors (`/dev/fd/3` with `3>> file`) are appended to in place.
+- Two outputs on one stream are refused (exit 2) whatever they are called, as two `-` already were ([#136](https://github.com/dpatel511/pmdshodh/issues/136)): for example `filter -o - --summary /dev/stdout`, whose BAM and JSON ended up in one file, or `score --summary /dev/stdout` without `-o`. The message names both outputs.
+
 ## [0.4.3] - 2026-12-18
 
 Speed and memory fixes (GitHub milestone 0.4.3), noodles 0.121, and serde_json 1.0.157, which clears three RustSec advisories that did not affect pmdshodh. Outputs for valid input are unchanged from 0.4.2: scores, kept reads, headers apart from `@PG`, and JSON summaries apart from the version. `-r` on unsorted input is about 90 times faster, scoring takes about a quarter fewer instructions, and CRAM input takes about a fifth less CPU time. Two input edge cases change (see Fixed). The minimum supported Rust version rises from 1.91 to 1.99, which only matters when building from source.

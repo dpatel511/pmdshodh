@@ -2732,6 +2732,170 @@ fn fifo_output_is_written_in_place() {
     }));
 }
 
+/// The paths that name pmdshodh's own standard output, where this system has them.
+#[cfg(unix)]
+fn stdout_paths() -> Vec<&'static str> {
+    ["/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"]
+        .into_iter()
+        .filter(|p| Path::new(p).exists())
+        .collect()
+}
+
+/// `-o /dev/stdout` (or /dev/fd/1, /proc/self/fd/1) with stdout redirected to a file was written
+/// under a temporary name and renamed over that file: whatever was in it before was lost, and
+/// what the shell wrote after went to the old, unlinked file. Exit 0 (#163). These paths are now
+/// the open stream, as "-" is.
+#[cfg(unix)]
+#[test]
+fn stdout_path_writes_to_the_open_stream_and_keeps_earlier_content() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let dir = tmp_dir("stdout_path_stream");
+    let input = data("reads_random.sam");
+    for path in stdout_paths() {
+        // `echo PRE > f; pmdshodh score -o /dev/stdout >> f; echo done >> f`, through one handle.
+        let file = dir.join("out.tsv");
+        let mut handle = fs::File::create(&file).unwrap();
+        handle.write_all(b"PRE\n").unwrap();
+        let inode = fs::metadata(&file).unwrap().ino();
+        let o = Command::new(BIN)
+            .args(["score", "--quiet", s(&input), "-o", path])
+            .stdout(handle.try_clone().unwrap())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{path}: {}", stderr(&o));
+        handle.write_all(b"done\n").unwrap();
+        drop(handle);
+        assert_eq!(
+            fs::metadata(&file).unwrap().ino(),
+            inode,
+            "{path}: same file"
+        );
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("PRE\nread_name\t"), "{path}: {text:.40}");
+        assert!(text.ends_with("\ndone\n"), "{path}");
+        assert_eq!(text.lines().count(), 2 + 1 + 1500, "{path}"); // PRE, header, reads, done
+        assert!(fs::read_dir(&dir).unwrap().all(|e| {
+            !e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("pmdshodh-tmp")
+        }));
+    }
+}
+
+/// `--summary /dev/stderr` with stderr appended to a log replaced the log (#163).
+#[cfg(unix)]
+#[test]
+fn stderr_path_appends_the_summary_to_the_open_stream() {
+    use std::io::Write;
+    let dir = tmp_dir("stderr_path_stream");
+    let input = data("reads_random.sam");
+    let log = dir.join("run.log");
+    let mut handle = fs::File::create(&log).unwrap();
+    handle.write_all(b"start\n").unwrap();
+    let o = Command::new(BIN)
+        .args(["score", "--quiet", s(&input), "-o", "/dev/null"])
+        .args(["--summary", "/dev/stderr"])
+        .stderr(handle.try_clone().unwrap())
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    let text = fs::read_to_string(&log).unwrap();
+    let json = text.strip_prefix("start\n").expect("earlier content kept");
+    let j: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert!(j["command"].as_str().unwrap().contains("score"));
+}
+
+/// filter to /dev/stdout redirected to a file stopped with "cannot tell the output format": the
+/// redirected file looked like a file without an extension. It is standard output, so BAM by
+/// default, as for "-" (#163).
+#[cfg(unix)]
+#[test]
+fn filter_to_stdout_path_writes_bam_to_the_stream() {
+    let dir = tmp_dir("filter_stdout_path");
+    let input = data("reads_random.sam");
+    for path in stdout_paths() {
+        let out = dir.join("out.bam");
+        let o = Command::new(BIN)
+            .args(["filter", "--quiet", "-t", "3", s(&input), "-o", path])
+            .stdout(fs::File::create(&out).unwrap())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{path}: {}", stderr(&o));
+        let (_, records) = read_records(&out);
+        assert!(!records.is_empty(), "{path}");
+    }
+}
+
+/// Two outputs on one stream, through "-" or a path that names it, were not refused: filter's BAM
+/// and the JSON summary went into one file, which could not be read back, with exit 0 (#163, as
+/// #136 for "-" twice). They are refused before any reading.
+#[cfg(unix)]
+#[test]
+fn two_outputs_on_one_stream_are_refused_whatever_they_are_called() {
+    let input = data("reads_random.sam");
+    let input = s(&input);
+    let mut cases: Vec<Vec<&str>> = vec![
+        // score's TSV goes to standard output when -o is not given.
+        vec!["score", input, "--summary", "/dev/stdout"],
+        vec![
+            "score",
+            input,
+            "-o",
+            "/dev/stderr",
+            "--summary",
+            "/dev/stderr",
+        ],
+    ];
+    for path in stdout_paths() {
+        cases.push(vec![
+            "filter",
+            "-t",
+            "3",
+            input,
+            "-o",
+            "-",
+            "--summary",
+            path,
+        ]);
+        cases.push(vec!["score", input, "-o", path, "--summary", "-"]);
+    }
+    for args in cases {
+        let o = run(&args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
+        assert!(
+            stderr(&o).contains("given for two outputs"),
+            "{args:?}: {}",
+            stderr(&o)
+        );
+        assert!(o.stdout.is_empty(), "{args:?}");
+    }
+}
+
+/// Another descriptor of the process (`3>> log`, then `-o /dev/fd/3`) is written in place and
+/// appended to, not renamed over (#163).
+#[cfg(unix)]
+#[test]
+fn other_descriptor_path_is_appended_to_in_place() {
+    if !Path::new("/dev/fd/1").exists() {
+        return;
+    }
+    let dir = tmp_dir("fd3_output");
+    let input = data("reads_random.sam");
+    let log = dir.join("fd3.tsv");
+    fs::write(&log, "PRE\n").unwrap();
+    let o = Command::new("sh")
+        .arg("-c")
+        .arg(r#""$0" score --quiet "$1" -o /dev/fd/3 3>>"$2""#)
+        .args([BIN, s(&input), s(&log)])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", stderr(&o));
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(text.starts_with("PRE\nread_name\t"), "{text:.40}");
+}
+
 /// Values in range one by one could still make the damage rate at the read end, p + c, exceed 1,
 /// giving NaN scores that filter silently dropped; a NaN threshold kept nothing.
 #[test]
