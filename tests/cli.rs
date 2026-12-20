@@ -3214,6 +3214,110 @@ fn reads_with_n_are_skipped_without_their_reference_bases() {
     }
 }
 
+/// With -r, a read that is skipped anyway (here by `-m`, `--skip-flags`, SEQ `*` and
+/// `--no-clips`) stopped the run when it ran past the end of its reference sequence; without -r
+/// it was skipped (#165). It is now skipped with -r too, from SAM and BAM. A read past the end
+/// that would be scored is still an input error.
+#[test]
+fn skipped_reads_past_their_reference_end_are_skipped_with_r() {
+    use noodles::sam::alignment::io::Write as _;
+    let dir = tmp_dir("skipped_past_end");
+    let fa = data("past_end.fa"); // c: ACGTACGTACCAAAAAAAAC (20 bases)
+    let sam = dir.join("in.sam");
+    // Each read but `ok` is 6M (or 2S6M) at 17, so it ends at 22.
+    fs::write(
+        &sam,
+        "@SQ\tSN:c\tLN:20\n\
+         ok\t0\tc\t1\t60\t6M\t*\t0\t0\tACGTAC\tIIIIII\tMD:Z:6\n\
+         lowq_over\t0\tc\t17\t3\t6M\t*\t0\t0\tAAACAA\tIIIIII\n\
+         secondary_over\t256\tc\t17\t60\t6M\t*\t0\t0\tAAACAA\tIIIIII\n\
+         noseq_over\t0\tc\t17\t60\t6M\t*\t0\t0\t*\t*\n\
+         clipped_over\t0\tc\t17\t60\t2S6M\t*\t0\t0\tGGAAACAA\tIIIIIIII\n",
+    )
+    .unwrap();
+    let bam = dir.join("in.bam");
+    {
+        let mut reader =
+            noodles::sam::io::Reader::new(std::io::BufReader::new(fs::File::open(&sam).unwrap()));
+        let header = reader.read_header().unwrap();
+        let mut writer = noodles::bam::io::Writer::new(fs::File::create(&bam).unwrap());
+        writer.write_header(&header).unwrap();
+        for record in reader.record_bufs(&header) {
+            writer
+                .write_alignment_record(&header, &record.unwrap())
+                .unwrap();
+        }
+        writer.try_finish().unwrap();
+    }
+    let filters = ["-m", "30", "--skip-flags", "secondary", "--no-clips"];
+    for input in [&sam, &bam] {
+        for reference in [&[][..], &["-r", s(&fa)]] {
+            let mut args = vec!["damage", "--quiet"];
+            args.extend_from_slice(&filters);
+            args.extend_from_slice(reference);
+            args.push(s(input));
+            let o = run(&args);
+            assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+            let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+            assert_eq!(j["reads"]["scored"], 1, "{args:?}");
+            let skipped = &j["reads"]["skipped"];
+            for reason in ["min_mapq", "skip_flags", "no_sequence", "clips"] {
+                assert_eq!(skipped[reason], 1, "{reason}, {args:?}");
+            }
+        }
+        // Without -m, `lowq_over` is scored: with -r, it is still an input error.
+        let o = run(&["score", "-r", s(&fa), s(input), "-o", "-"]);
+        assert_eq!(o.status.code(), Some(2), "{input:?}: {}", stderr(&o));
+        assert_eq!(
+            stderr(&o),
+            "pmdshodh: error: record 2 (read lowq_over): alignment ends at 22 but reference \
+             sequence c has 20 bases\n",
+            "{input:?}"
+        );
+    }
+}
+
+/// As above for CRAM: `over` in tests/data/past_end.cram (see
+/// `cram_read_past_its_reference_end_is_an_input_error`) ends past its reference sequence, and
+/// both reads have MAPQ 37. With `-m 38` both are skipped, and `over` is not converted, which
+/// panics in noodles (audit finding B9).
+#[test]
+fn skipped_cram_read_past_its_reference_end_is_skipped() {
+    let dir = tmp_dir("cram_skipped_past_end");
+    let (fa, cram) = (data("past_end.fa"), data("past_end.cram"));
+    for threads in ["1", "2"] {
+        let o = run(&[
+            "damage",
+            "--quiet",
+            "-@",
+            threads,
+            "-m",
+            "38",
+            "-r",
+            s(&fa),
+            s(&cram),
+        ]);
+        assert!(o.status.success(), "-@ {threads}: {}", stderr(&o));
+        let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(j["reads"]["skipped"]["min_mapq"], 2, "-@ {threads}");
+    }
+    let out = dir.join("kept.bam");
+    let o = run(&[
+        "filter",
+        "--quiet",
+        "-t",
+        "0",
+        "-m",
+        "38",
+        "-r",
+        s(&fa),
+        s(&cram),
+        "-o",
+        s(&out),
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
 /// filter failed late on a kept read naming a reference the header lacks, as "cannot write output:
 /// invalid reference sequence name" with exit 1. It is now an input error naming the read. score
 /// and damage still read such SAM (`samtools view in.bam | pmdshodh score -`, as with PMDtools).

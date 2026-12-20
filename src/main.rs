@@ -10,7 +10,10 @@ use noodles::sam::alignment::Record as _;
 use pmdshodh::damage::{DamageCounts, PatternCounts};
 use pmdshodh::mode_check::ModeCheck;
 use pmdshodh::model::Params;
-use pmdshodh::reads::{Outcome, ReadFilters, SkipReason, process, process_bam};
+use pmdshodh::reads::{
+    Outcome, ReadFilters, SkipReason, process, process_bam, skipped_before_scoring,
+    skipped_before_scoring_bam,
+};
 use pmdshodh::reference::Reference;
 use pmdshodh::sites::ReadScore;
 use pmdshodh::sites::{Library, Settings, Treatment};
@@ -728,10 +731,15 @@ fn scan(
 ) -> Result<(), Failure> {
     // Damage tables are only written to the JSON summary; counting them is a quarter of the work.
     let range = count_damage.then_some(summary.damage.range);
+    let skipped = |record: &AlignmentRecord| match record {
+        AlignmentRecord::Bam(b) => skipped_before_scoring_bam(b, settings, filters),
+        r => skipped_before_scoring(r, settings, filters),
+    };
     if threads == 1 {
         let mut n_read = 0u64;
         loop {
-            let mut batch = read_batch(reader, header, reference, max_reads, &mut n_read)?;
+            let mut batch =
+                read_batch(reader, header, reference, &skipped, max_reads, &mut n_read)?;
             if batch.is_empty() {
                 return Ok(());
             }
@@ -767,7 +775,7 @@ fn scan(
             Ok::<(), Failure>(())
         };
         loop {
-            match read_batch(reader, header, reference, max_reads, &mut n_read) {
+            match read_batch(reader, header, reference, &skipped, max_reads, &mut n_read) {
                 Ok(batch) if !batch.is_empty() => {
                     progress.tick(n_read);
                     in_flight.push_back(spawn(batch));
@@ -888,7 +896,14 @@ impl Batch {
         };
         let each = |part: &mut CramPart,
                     record: &dyn noodles::sam::alignment::Record,
-                    window: Option<&[u8]>| {
+                    window: io::Result<Option<&[u8]>>| {
+            // As in `read_batch`: a read whose window cannot be taken is an error unless it is
+            // skipped anyway (#165). It is then not scored, so not converted (audit finding B9).
+            let window = match window {
+                Ok(window) => window,
+                Err(_) if skipped_before_scoring(record, settings, filters) => None,
+                Err(e) => return Err(e),
+            };
             let (damage, pattern) = (part.damage.as_mut(), Some(&mut part.pattern));
             let outcome = process(record, settings, filters, window, damage, pattern);
             let whole = matches!(&outcome, Ok(Outcome::Scored { score, .. }) if full_record(score));
@@ -932,11 +947,13 @@ impl Batch {
 
 /// Read up to [`BATCH`] records (CRAM: one container per pool thread); an empty batch means the
 /// end of the input (or of `max_reads`). With a reference, fetch each mapped record's window
-/// here, on the serial thread (CRAM: on the pool, while decoding).
+/// here, on the serial thread (CRAM: on the pool, while decoding). A read that cannot have its
+/// window fetched is an input error unless `skipped` says scoring skips it anyway (#165).
 fn read_batch(
     reader: &mut InputReader,
     header: &noodles::sam::Header,
     reference: &mut Option<Reference>,
+    skipped: &dyn Fn(&AlignmentRecord) -> bool,
     max_reads: Option<u64>,
     n_read: &mut u64,
 ) -> Result<Batch, Failure> {
@@ -965,11 +982,23 @@ fn read_batch(
         }
         *n_read += 1;
         if let Some(reference) = reference.as_mut() {
-            let window =
-                fetch_window(reference, header, &record, &mut batch.bases).map_err(|e| {
+            let from = batch.bases.len();
+            let window = match fetch_window(reference, header, &record, &mut batch.bases) {
+                Ok(window) => window,
+                // Checked only when fetching fails, so reads that are fetched are not checked
+                // twice on this serial thread.
+                Err(_) if skipped(&record) => {
+                    batch.bases.truncate(from);
+                    None
+                }
+                Err(e) => {
                     let name = record.name().map_or_else(|| "*".into(), |n| n.to_string());
-                    Failure::Input(format!("record {} (read {name}): {e}", *n_read))
-                })?;
+                    return Err(Failure::Input(format!(
+                        "record {} (read {name}): {e}",
+                        *n_read
+                    )));
+                }
+            };
             batch.windows.push(window);
         }
         batch.records.push(record);
