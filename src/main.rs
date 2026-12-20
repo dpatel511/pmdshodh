@@ -714,6 +714,10 @@ const BATCH: usize = 10_000;
 ///
 /// CRAM records reach `on_scored` whole only if they were scored and `full_record` is true for
 /// their score; others keep only their name and flags (see [`Batch::score`]).
+///
+/// With `format`, each scored read's output line is formatted on the pool with its batch and
+/// passed to `on_scored`, which then only writes it (#119); without, `on_scored` gets an empty
+/// line.
 #[allow(clippy::too_many_arguments)]
 fn scan(
     reader: &mut InputReader,
@@ -727,7 +731,9 @@ fn scan(
     threads: usize,
     progress: &mut display::Progress,
     full_record: &(dyn Fn(&ReadScore) -> bool + Sync),
-    mut on_scored: impl FnMut(&AlignmentRecord, &ReadScore) -> Result<Option<bool>, Failure> + Send,
+    format: Option<FormatLine>,
+    mut on_scored: impl FnMut(&AlignmentRecord, &ReadScore, &[u8]) -> Result<Option<bool>, Failure>
+    + Send,
 ) -> Result<(), Failure> {
     // Damage tables are only written to the JSON summary; counting them is a quarter of the work.
     let range = count_damage.then_some(summary.damage.range);
@@ -745,8 +751,16 @@ fn scan(
             }
             progress.tick(n_read);
             let parts = batch.score(header, settings, filters, range, full_record)?;
+            let lines = format.map(|f| format_lines(&batch.records, &parts, f));
             let first = n_read - batch.len() as u64;
-            consume_batch(&batch.records, &parts, first, summary, &mut on_scored)?;
+            consume_batch(
+                &batch.records,
+                &parts,
+                lines.as_ref(),
+                first,
+                summary,
+                &mut on_scored,
+            )?;
         }
     }
 
@@ -757,20 +771,32 @@ fn scan(
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             s.spawn(move |_| {
                 let parts = batch.score(header, settings, filters, range, full_record);
-                let _ = tx.send((batch, parts));
+                let lines = match (&parts, format) {
+                    (Ok(parts), Some(f)) => Some(format_lines(&batch.records, parts, f)),
+                    _ => None,
+                };
+                let _ = tx.send((batch, parts, lines));
             });
             rx
         };
         // A task that panicked drops its sender; the scope then re-raises that panic.
-        let join = |rx: std::sync::mpsc::Receiver<(Batch, Result<Scored, Failure>)>| {
+        type Done = (Batch, Result<Scored, Failure>, Option<Lines>);
+        let join = |rx: std::sync::mpsc::Receiver<Done>| {
             pmdshodh::bgzf::wait_for(&rx).expect("scoring task panicked")
         };
         let mut n_read = 0u64;
         let mut first = 0u64;
         let mut in_flight = std::collections::VecDeque::new();
         let mut consume_oldest = |in_flight: &mut std::collections::VecDeque<_>| {
-            let (batch, parts) = join(in_flight.pop_front().unwrap());
-            consume_batch(&batch.records, &parts?, first, summary, &mut on_scored)?;
+            let (batch, parts, lines) = join(in_flight.pop_front().unwrap());
+            consume_batch(
+                &batch.records,
+                &parts?,
+                lines.as_ref(),
+                first,
+                summary,
+                &mut on_scored,
+            )?;
             first += batch.len() as u64;
             Ok::<(), Failure>(())
         };
@@ -811,6 +837,42 @@ type Scored = Vec<(
     Option<DamageCounts>,
     PatternCounts,
 )>;
+
+/// Writes a scored read's output line (`score`'s TSV row) to a buffer. It runs on the pool, so
+/// formatting does not hold up the serial thread, which reads the input and writes the lines
+/// (#119).
+type FormatLine<'a> = &'a (dyn Fn(&AlignmentRecord, &ReadScore, &mut Vec<u8>) + Sync);
+
+/// One batch's output lines: record `k`'s line is `bytes[ends[k - 1]..ends[k]]` (from 0 for
+/// `k = 0`), empty unless the record was scored.
+struct Lines {
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+}
+
+impl Lines {
+    fn get(&self, k: usize) -> &[u8] {
+        let start = if k == 0 { 0 } else { self.ends[k - 1] };
+        &self.bytes[start..self.ends[k]]
+    }
+}
+
+/// Format the lines of a scored batch, in input order. With several threads this runs in the
+/// batch's scoring task, alongside the scoring of other batches.
+fn format_lines(records: &[AlignmentRecord], parts: &Scored, format: FormatLine) -> Lines {
+    let outcomes = parts.iter().flat_map(|(o, _, _)| o.iter());
+    let mut lines = Lines {
+        bytes: Vec::new(),
+        ends: Vec::with_capacity(records.len()),
+    };
+    for (record, outcome) in records.iter().zip(outcomes) {
+        if let Ok(Outcome::Scored { score, .. }) = outcome {
+            format(record, score, &mut lines.bytes);
+        }
+        lines.ends.push(lines.bytes.len());
+    }
+    lines
+}
 
 /// Records read together, and with `-r` each mapped record's reference window.
 struct Batch {
@@ -1258,9 +1320,10 @@ fn score_batch(
 fn consume_batch(
     batch: &[AlignmentRecord],
     parts: &Scored,
+    lines: Option<&Lines>,
     first: u64,
     summary: &mut Summary,
-    on_scored: &mut impl FnMut(&AlignmentRecord, &ReadScore) -> Result<Option<bool>, Failure>,
+    on_scored: &mut impl FnMut(&AlignmentRecord, &ReadScore, &[u8]) -> Result<Option<bool>, Failure>,
 ) -> Result<(), Failure> {
     let outcomes = parts.iter().flat_map(|(o, _, _)| o.iter());
     for (k, (record, outcome)) in batch.iter().zip(outcomes).enumerate() {
@@ -1273,7 +1336,7 @@ fn consume_batch(
         summary.add_input(flags);
         match outcome {
             Ok(Outcome::Scored { score, length, md }) => {
-                let kept = on_scored(record, score)?;
+                let kept = on_scored(record, score, lines.map_or(&[], |l| l.get(k)))?;
                 summary.add_scored(score, *length, kept);
                 summary.add_md_check(*md);
             }
@@ -1515,12 +1578,17 @@ fn run_score(args: &ScoreArgs) -> Result<(), Failure> {
         args.model.threads,
         &mut progress,
         &|_| false,
-        |record, s| {
-            let name = record
-                .name()
-                .map_or_else(|| "*".to_string(), |n| n.to_string());
+        Some(&|record, s, line| {
+            // Writing to a Vec cannot fail.
+            let _ = match record.name() {
+                Some(name) => write!(line, "{name}"),
+                None => write!(line, "*"),
+            };
             let flag = record.flags().map(u16::from).unwrap_or_default();
-            writeln!(out, "{name}\t{flag}\t{}\t{}", s.pmds, s.n_sites).map_err(&write_err)?;
+            let _ = writeln!(line, "\t{flag}\t{}\t{}", s.pmds, s.n_sites);
+        }),
+        |_, _, line| {
+            out.write_all(line).map_err(&write_err)?;
             Ok(None)
         },
     );
@@ -1588,7 +1656,8 @@ fn run_damage(args: &DamageArgs) -> Result<(), Failure> {
         args.model.threads,
         &mut progress,
         &|_| false,
-        |_, _| Ok(None),
+        None,
+        |_, _, _| Ok(None),
     )?;
     let fin = Finish {
         subcommand: "damage",
@@ -2118,7 +2187,8 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
         args.model.threads,
         &mut progress,
         &keep,
-        |record, score| {
+        None,
+        |record, score, _| {
             if !keep(score) {
                 return Ok(Some(false));
             }
