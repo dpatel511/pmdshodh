@@ -1646,18 +1646,38 @@ struct Output {
 }
 
 impl Output {
-    /// `None` or "-" is stdout.
+    /// `None`, "-" and the paths that name the process's own streams (see `own_stream`) are
+    /// written to the open stream.
     fn open(path: Option<&Path>) -> Result<(Self, Box<dyn Write + Send>), Failure> {
-        let Some(path) = path.filter(|p| p.as_os_str() != "-") else {
-            let out = Output {
-                shown: "standard output".into(),
-                rename: None,
-                to_stdout: true,
+        let Some(path) = path.filter(|p| own_stream(p).is_none()) else {
+            let stream = path.and_then(own_stream).unwrap_or(Stream::Stdout);
+            let writer: Box<dyn Write + Send> = match stream {
+                Stream::Stdout => Box::new(io::stdout()),
+                Stream::Stderr => Box::new(io::stderr()),
             };
-            return Ok((out, Box::new(io::stdout())));
+            let out = Output {
+                shown: stream.name().into(),
+                rename: None,
+                to_stdout: stream == Stream::Stdout,
+            };
+            return Ok((out, writer));
         };
         let shown = path.display().to_string();
         let cannot = |e: io::Error| Failure::Runtime(format!("cannot create {shown}: {e}"));
+        if own_descriptor(path) {
+            // Appended to in place: reopening with truncation, or renaming over what the
+            // descriptor points to, would lose what is already there (#163).
+            let file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .map_err(cannot)?;
+            let out = Output {
+                shown,
+                rename: None,
+                to_stdout: false,
+            };
+            return Ok((out, Box::new(file)));
+        }
         let dest = match std::fs::metadata(path) {
             _ if is_windows_device(path) => None,
             Ok(m) if m.is_dir() => {
@@ -1776,6 +1796,51 @@ fn clean_up_on_signals() {
     }
 }
 
+/// One of the process's own output streams.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
+impl Stream {
+    fn name(self) -> &'static str {
+        match self {
+            Stream::Stdout => "standard output",
+            Stream::Stderr => "standard error",
+        }
+    }
+}
+
+/// The stream an output path names: "-", and on Unix /dev/stdout, /dev/stderr, /dev/fd/1 or 2
+/// and /proc/self/fd/1 or 2. Opened again by name, these lead to wherever the stream is
+/// redirected; a regular file there was written under a temporary name and renamed over, which
+/// lost what was in it before (#163). They are written to the open stream instead.
+fn own_stream(path: &Path) -> Option<Stream> {
+    if path.as_os_str() == "-" {
+        return Some(Stream::Stdout);
+    }
+    if !cfg!(unix) {
+        return None;
+    }
+    match path.to_str()? {
+        "/dev/stdout" | "/dev/fd/1" | "/proc/self/fd/1" => Some(Stream::Stdout),
+        "/dev/stderr" | "/dev/fd/2" | "/proc/self/fd/2" => Some(Stream::Stderr),
+        _ => None,
+    }
+}
+
+/// Another of the process's open descriptors, /dev/fd/N or /proc/self/fd/N (as `3>> log` gives):
+/// appended to in place, never renamed over (#163).
+fn own_descriptor(path: &Path) -> bool {
+    cfg!(unix)
+        && path.to_str().is_some_and(|p| {
+            p.strip_prefix("/dev/fd/")
+                .or_else(|| p.strip_prefix("/proc/self/fd/"))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
 /// An existing output that is not a regular file or directory: a FIFO or a device.
 fn is_special(path: &Path) -> bool {
     is_windows_device(path) || std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir())
@@ -1831,24 +1896,35 @@ fn same_place(a: &Path, b: &Path) -> bool {
 }
 
 /// Refuse to write over the input or the reference, or two outputs to one file: renaming the
-/// output into place would silently replace the file being read. "-" is standard output, which
-/// also takes only one output: two would be written one after the other into one stream (#136).
+/// output into place would silently replace the file being read. A stream ("-", /dev/stdout,
+/// /dev/stderr, ...) also takes only one output: two would be written one after the other into
+/// it (#136, #163).
 fn check_outputs(
     input: &Path,
     reference: Option<&Path>,
     outputs: &[Option<&Path>],
 ) -> Result<(), Failure> {
-    let to_stdout = outputs.iter().flatten().filter(|p| p.as_os_str() == "-");
-    if to_stdout.count() > 1 {
-        return Err(Failure::Input(
-            "standard output (-) is given for two outputs: write one of them to a file".into(),
-        ));
+    for stream in [Stream::Stdout, Stream::Stderr] {
+        let on_it: Vec<&Path> = outputs
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|p| own_stream(p) == Some(stream))
+            .collect();
+        if let [first, second, ..] = on_it[..] {
+            return Err(Failure::Input(format!(
+                "{} is given for two outputs ({} and {}): write one of them to a file",
+                stream.name(),
+                first.display(),
+                second.display()
+            )));
+        }
     }
     let outputs: Vec<&Path> = outputs
         .iter()
         .flatten()
         .copied()
-        .filter(|p| p.as_os_str() != "-")
+        .filter(|p| own_stream(p).is_none())
         .collect();
     for (i, out) in outputs.iter().enumerate() {
         for (what, other) in [("input", Some(input)), ("reference", reference)] {
@@ -2044,7 +2120,7 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The format of `filter`'s output: from a .bam or .sam extension (any case). Stdout and devices
+/// The format of `filter`'s output: from a .bam or .sam extension (any case). Streams and devices
 /// such as /dev/null have none, so --output-format decides there, BAM by default.
 fn output_format(
     path: &Path,
@@ -2055,13 +2131,13 @@ fn output_format(
         OutputFormat::Bam => "bam",
         OutputFormat::Sam => "sam",
     };
-    let to_stdout = path.as_os_str() == "-";
+    let to_stream = own_stream(path).is_some();
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
     let from_ext = match ext.as_deref() {
-        _ if to_stdout => None,
+        _ if to_stream => None,
         Some("bam") => Some(OutputFormat::Bam),
         Some("sam") => Some(OutputFormat::Sam),
         Some("cram") => {
@@ -2082,7 +2158,7 @@ fn output_format(
             )));
         }
         (Some(e), _) => e,
-        (None, f) if to_stdout || is_special(path) => f.unwrap_or(OutputFormat::Bam),
+        (None, f) if to_stream || is_special(path) => f.unwrap_or(OutputFormat::Bam),
         (None, _) => {
             return Err(Failure::Input(format!(
                 "cannot tell the output format of {}: use a .bam or .sam extension",
