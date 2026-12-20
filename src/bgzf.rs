@@ -9,6 +9,13 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::sync::mpsc;
 
+/// Diagnostic timers: nanoseconds on the reading thread.
+pub static IO_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static INFLATE_WAIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn add_ns(c: &std::sync::atomic::AtomicU64, t: std::time::Instant) {
+    c.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
 const HEADER_SIZE: usize = 18;
 const TRAILER_SIZE: usize = 8;
 const MAX_ISIZE: usize = 1 << 16;
@@ -109,7 +116,10 @@ impl<R: Read> Reader<R> {
 
     fn fill(&mut self) {
         while !self.done && self.pending.len() < depth(self.parallel) {
-            match read_frame(&mut self.inner) {
+            let t = std::time::Instant::now();
+            let frame = read_frame(&mut self.inner);
+            add_ns(&IO_NS, t);
+            match frame {
                 Ok(Some(frame)) => {
                     self.last_empty = frame[frame.len() - 4..] == [0; 4];
                     self.pending
@@ -142,7 +152,10 @@ impl<R: Read> Read for Reader<R> {
             let Some(rx) = self.pending.pop_front() else {
                 return Ok(0);
             };
-            self.block = wait(rx)?;
+            let t = std::time::Instant::now();
+            let block = wait(rx);
+            add_ns(&INFLATE_WAIT_NS, t);
+            self.block = block?;
             self.pos = 0;
         }
         let n = buf.len().min(self.block.len() - self.pos);

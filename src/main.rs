@@ -788,20 +788,36 @@ fn scan(
         let mut first = 0u64;
         let mut in_flight = std::collections::VecDeque::new();
         let mut consume_oldest = |in_flight: &mut std::collections::VecDeque<_>| {
+            let t = std::time::Instant::now();
             let (batch, parts, lines) = join(in_flight.pop_front().unwrap());
-            consume_batch(
+            pmdshodh::bgzf::add_ns(&DIAG_JOIN_NS, t);
+            let t = std::time::Instant::now();
+            let r = consume_batch(
                 &batch.records,
                 &parts?,
                 lines.as_ref(),
                 first,
                 summary,
                 &mut on_scored,
-            )?;
+            );
+            pmdshodh::bgzf::add_ns(&DIAG_CONSUME_NS, t);
+            r?;
             first += batch.len() as u64;
             Ok::<(), Failure>(())
         };
+        let start = std::time::Instant::now();
+        let report = || {
+            if std::env::var_os("PMDSHODH_TIMERS").is_some() {
+                let s = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9;
+                eprintln!("timers: wall {:.2} s; read_batch {:.2} s (file reads {:.2} s, waiting for inflate {:.2} s); waiting for scored batches {:.2} s; consume {:.2} s",
+                    start.elapsed().as_secs_f64(), s(&DIAG_READ_NS), s(&pmdshodh::bgzf::IO_NS), s(&pmdshodh::bgzf::INFLATE_WAIT_NS), s(&DIAG_JOIN_NS), s(&DIAG_CONSUME_NS));
+            }
+        };
         loop {
-            match read_batch(reader, header, reference, &skipped, max_reads, &mut n_read) {
+            let t = std::time::Instant::now();
+            let read = read_batch(reader, header, reference, &skipped, max_reads, &mut n_read);
+            pmdshodh::bgzf::add_ns(&DIAG_READ_NS, t);
+            match read {
                 Ok(batch) if !batch.is_empty() => {
                     progress.tick(n_read);
                     in_flight.push_back(spawn(batch));
@@ -810,6 +826,7 @@ fn scan(
                     while !in_flight.is_empty() {
                         consume_oldest(&mut in_flight)?;
                     }
+                    report();
                     return Ok(());
                 }
                 Err(e) => {
@@ -826,6 +843,10 @@ fn scan(
         }
     })
 }
+
+static DIAG_READ_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DIAG_JOIN_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DIAG_CONSUME_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Batches scored on the pool while the serial thread consumes an older one (several threads).
 const SCORED_AHEAD: usize = 2;
