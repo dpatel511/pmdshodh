@@ -3277,6 +3277,39 @@ fn skipped_reads_past_their_reference_end_are_skipped_with_r() {
     }
 }
 
+/// The same holds for a read on a reference sequence that -r lacks (#165): a skipped one is
+/// skipped as without -r, and one that would be scored is still an input error, so no read is
+/// scored without its reference.
+#[test]
+fn skipped_reads_on_a_sequence_missing_from_r_are_skipped() {
+    let dir = tmp_dir("skipped_missing_sequence");
+    let fa = data("past_end.fa"); // c only
+    let sam = dir.join("in.sam");
+    fs::write(
+        &sam,
+        "@SQ\tSN:c\tLN:20\n@SQ\tSN:d\tLN:20\n\
+         ok\t0\tc\t1\t60\t6M\t*\t0\t0\tACGTAC\tIIIIII\tMD:Z:6\n\
+         lowq_d\t0\td\t1\t3\t6M\t*\t0\t0\tACGTAC\tIIIIII\tMD:Z:6\n",
+    )
+    .unwrap();
+    for reference in [&[][..], &["-r", s(&fa)]] {
+        let mut args = vec!["damage", "--quiet", "-m", "30"];
+        args.extend_from_slice(reference);
+        args.push(s(&sam));
+        let o = run(&args);
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+        let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(j["reads"]["scored"], 1, "{args:?}");
+        assert_eq!(j["reads"]["skipped"]["min_mapq"], 1, "{args:?}");
+    }
+    let o = run(&["score", "-r", s(&fa), s(&sam), "-o", "-"]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert_eq!(
+        stderr(&o),
+        "pmdshodh: error: record 2 (read lowq_d): reference has no sequence named d\n"
+    );
+}
+
 /// As above for CRAM: `over` in tests/data/past_end.cram (see
 /// `cram_read_past_its_reference_end_is_an_input_error`) ends past its reference sequence, and
 /// both reads have MAPQ 37. With `-m 38` both are skipped, and `over` is not converted, which

@@ -148,9 +148,9 @@ pub fn process_bam(
 /// invalid is not skipped. (Unmapped reads never get a reference window.)
 ///
 /// A skipped read needs no reference window, so with `-r` one whose window cannot be fetched (it
-/// runs past the end of its reference sequence) is skipped as it is without `-r`. Reading only the
-/// SEQ length keeps this safe for CRAM reads past their reference end, whose bases noodles cannot
-/// rebuild (audit finding B9).
+/// runs past the end of its reference sequence, or `-r` lacks that sequence) is skipped as it is
+/// without `-r`. Reading only the SEQ length keeps this safe for CRAM reads past their reference
+/// end, whose bases noodles cannot rebuild (audit finding B9).
 pub fn skipped_before_scoring(
     record: &dyn Record,
     settings: &Settings,
