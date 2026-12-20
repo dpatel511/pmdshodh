@@ -20,6 +20,7 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ### Documentation
 - Statements out of date since 0.4.0 are fixed or dated ([#166](https://github.com/dpatel511/pmdshodh/issues/166)). The user guide and the PMDtools migration page no longer say that `--skip-flags` and the other 0.4.0 additions are unreleased. In the README, the CRAM speed and memory numbers and the benchmark line say they were measured with 0.2.1 on 2026-11-17, and the single-stranded line lists the four real libraries tested. `docs/status-2026-11-24.md` is marked as superseded, and the roadmap records the milestone 20 rerun on 0.4.3.
+- With `--pmdtools-compat`, an unmapped read that keeps its position is scored from SAM or BAM but counted as `unmapped` from CRAM ([#145](https://github.com/dpatel511/pmdshodh/issues/145)). This is now documented as a departure from PMDtools (README, Limitations; design.md §5) and tested. CRAM stores no CIGAR or mapping quality for unmapped reads: samtools decodes such a read with MAPQ 0 and CIGAR `*`, and pmdshodh counts the same reads from the CRAM and from samtools' decoded SAM. PMDtools, given that decoded SAM, scores the read from its MD tag, as it does a mapped read with CIGAR `*`, which pmdshodh does not score either. Scores and counts are unchanged.
 
 ## [0.4.3] - 2026-12-18
 
