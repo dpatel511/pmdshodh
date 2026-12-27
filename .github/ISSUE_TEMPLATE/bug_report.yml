@@ -1,0 +1,67 @@
+name: Bug report
+description: Something fails, or a result looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Also say what you expected. If a score looks wrong, give the read name and the score you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The full command you ran.
+      render: shell
+      placeholder: pmdshodh filter --threshold 3 sample.bam -o sample.pmd3.bam
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Messages
+      description: Everything the command printed to the terminal, including the error.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `pmdshodh --version`.
+      placeholder: pmdshodh 0.4.3
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install it?
+      options:
+        - Bioconda
+        - pip (PyPI)
+        - cargo (crates.io)
+        - Download from GitHub releases
+        - Built from source
+        - 'Container or pipeline (name it under "What happened?")'
+  - type: dropdown
+    id: system
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - Windows with WSL
+  - type: input
+    id: input
+    attributes:
+      label: Input
+      description: File type (SAM, BAM or CRAM), the aligner, and whether you passed a reference with `-r`.
+      placeholder: BAM from bwa aln, no -r
+  - type: textarea
+    id: example
+    attributes:
+      label: Small example
+      description: >-
+        If you can, add the header line of one contig and one or two reads that show the problem
+        (`samtools view`), or attach a small file. This page is public: do not post data you may not share.
