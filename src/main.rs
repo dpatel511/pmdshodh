@@ -1037,7 +1037,11 @@ impl CramBatch {
             let whole = matches!(&outcome, Ok(Outcome::Scored { score, .. })
                 if (scoring.full_record)(score));
             let record = if whole {
-                RecordBuf::try_from_alignment_record(scoring.header, record)?
+                let mut record = RecordBuf::try_from_alignment_record(scoring.header, record)?;
+                if let Some(window) = window {
+                    pmdshodh::cram::add_md_nm(&mut record, window);
+                }
+                record
             } else {
                 let mut kept = RecordBuf::default();
                 *kept.name_mut() = record.name().map(ToOwned::to_owned);

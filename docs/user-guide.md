@@ -76,7 +76,7 @@ pmdshodh filter --threshold 3 -r ref.fa sample.bam -o sample.pmd3.bam
 - Any MD tags present are checked against the reference, and stale ones are counted.
 - strobealign 0.20.0, minimap2 2.31 (`-ax sr`, without `--MD`) and bowtie2 2.5.5 (MD tags removed) were tested this way ([README](../README.md#reference-bases-md-tags-or--r)).
 - Alternatively, add MD tags first: `samtools calmd -b input.bam reference.fa > input.md.bam`.
-- **CRAM** input always needs `-r`, with the reference the CRAM was written against. CRAM is input only; `filter` writes SAM or BAM. See [Limitations](../README.md#limitations) for the MD/NM tags, a masked reference, and speed.
+- **CRAM** input always needs `-r`, with the reference the CRAM was written against. Kept reads get the MD and NM tags that the CRAM leaves out, as with `samtools view`. CRAM is input only; `filter` writes SAM or BAM. To get CRAM, end with samtools: `pmdshodh filter -t 3 -r ref.fa in.cram -o - | samtools view -C -T ref.fa -o out.cram -`. See [Limitations](../README.md#limitations) for a masked reference, and speed.
 
 ## 6. Read the stderr summary and the JSON
 
