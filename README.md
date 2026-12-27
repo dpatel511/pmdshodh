@@ -1,4 +1,9 @@
-# pmdshodh
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dpatel511/pmdshodh/main/docs/logo/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/dpatel511/pmdshodh/main/docs/logo/logo-light.svg" alt="pmdshodh" height="96">
+  </picture>
+</h1>
 
 [![CI](https://github.com/dpatel511/pmdshodh/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dpatel511/pmdshodh/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/pmdshodh?label=pypi)](https://pypi.org/project/pmdshodh/)
