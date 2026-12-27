@@ -312,7 +312,7 @@ fn decode_container<S>(
 
 /// Add the MD and NM tags that the CRAM does not store, as samtools does when it decodes (#146).
 /// htslib leaves these tags out when it can compute them. A tag that is stored is kept, also when
-/// it is wrong. New tags go before a final RG, where samtools writes them. `reference` holds the
+/// it is wrong. Unlike samtools, this also covers CRAMs written with `no_ref`. New tags go before a final RG, where samtools writes them. `reference` holds the
 /// bases from the alignment start, as long as the CIGAR's reference span; the record has SEQ.
 pub fn add_md_nm(record: &mut RecordBuf, reference: &[u8]) {
     let (md, nm) = (Tag::MISMATCHED_POSITIONS, Tag::EDIT_DISTANCE);

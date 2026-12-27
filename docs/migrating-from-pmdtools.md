@@ -30,7 +30,7 @@ pmdshodh damage --range 10 -n 10000 -r ref.fa in.bam -o damage.json
 
 Differences to expect:
 
-- Kept reads are written unchanged. A `calmd | pmdtools` pipe rewrites MD and NM in the output ([features.md](features.md) §2.4).
+- Kept reads are written unchanged; from CRAM, missing MD and NM tags are added. A `calmd | pmdtools` pipe rewrites MD and NM in the output ([features.md](features.md) §2.4).
 - The output has an `@PG` line, and `--header` is not needed. It is accepted and ignored.
 - `filter` keeps reads with a score of at least the threshold (`>=`).
 - Results go to a JSON run summary instead of PMDtools' tables (see `damage` and `--summary`).

@@ -170,7 +170,7 @@ The defaults are close to the best any damage curve can do on double-stranded li
 
 - Kept records are unchanged (identical when decoded) apart from the optional score tag, and input order is preserved.
 - The input header is copied, and one `@PG` line records the command.
-- From CRAM input, kept records equal those `samtools view` gives: MD and NM tags that the CRAM does not store are added, and stored ones are kept.
+- From CRAM input, kept records equal those `samtools view` gives: MD and NM tags that the CRAM does not store are added, and stored ones are kept. A CRAM written without a reference (`no_ref`) gets them too; samtools adds none there.
 - The output format comes from a `.bam` or `.sam` extension (any case). For stdout and devices, which have none, `--output-format` decides, BAM by default: `-o /dev/null --summary run.json` keeps only the summary.
 - Output files are written under a temporary name and renamed only on success, so a failed run never leaves a partial file. A symlink is followed and the file it points to is replaced. FIFOs and devices (`/dev/null`, `NUL` on Windows, `/dev/stdout`, `>(...)`) are written in place.
 - If Ctrl-C, SIGTERM (for example a scheduler's time limit) or SIGHUP ends the run, the temporary files are removed first, and the process still ends by that signal (status 130, 143 or 129).
