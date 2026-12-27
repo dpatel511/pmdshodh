@@ -1,0 +1,43 @@
+cff-version: 1.2.0
+message: "If you use pmdshodh, please cite it with the version you used, and cite the paper that describes the PMD score (Skoglund et al. 2014, listed under references)."
+type: software
+title: "pmdshodh"
+abstract: "Per-read post-mortem damage (PMD) scoring and filtering of ancient DNA alignments, compatible with PMDtools."
+authors:
+  - family-names: "Patel"
+    given-names: "Dev"
+    orcid: "https://orcid.org/0009-0000-3354-4731"
+# Update both with every release.
+version: "0.4.3"
+date-released: "2026-12-18"
+license: MIT
+repository-code: "https://github.com/dpatel511/pmdshodh"
+keywords:
+  - ancient DNA
+  - post-mortem damage
+  - bioinformatics
+references:
+  - type: article
+    title: "Separating endogenous ancient DNA from modern day contamination in a Siberian Neandertal"
+    authors:
+      - family-names: "Skoglund"
+        given-names: "Pontus"
+      - family-names: "Northoff"
+        given-names: "Bernd H."
+      - family-names: "Shunkov"
+        given-names: "Michael V."
+      - family-names: "Derevianko"
+        given-names: "Anatoli P."
+      - family-names: "Pääbo"
+        given-names: "Svante"
+      - family-names: "Krause"
+        given-names: "Johannes"
+      - family-names: "Jakobsson"
+        given-names: "Mattias"
+    journal: "Proceedings of the National Academy of Sciences"
+    volume: 111
+    issue: 6
+    start: 2229
+    end: 2234
+    year: 2014
+    doi: "10.1073/pnas.1318934111"
