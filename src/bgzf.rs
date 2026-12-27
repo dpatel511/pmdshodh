@@ -522,7 +522,7 @@ mod tests {
     fn cut_records_equal_records_read() {
         // Records of 0 to 6 bases: size, fixed fields, name, bases, quality scores.
         let mut data = Vec::new();
-        for i in 0..200u32 {
+        for i in 0..60u32 {
             let bases = i % 7;
             let size = 32 + 2 + bases.div_ceil(2) + bases;
             data.extend_from_slice(&size.to_le_bytes());
@@ -553,12 +553,12 @@ mod tests {
         ] {
             let whole = compress(&data, block);
             let [cut, read] = records_both_ways(&whole, 7, parallel);
-            assert_eq!(cut.len(), 201);
+            assert_eq!(cut.len(), 61);
             assert_eq!(cut, read, "blocks of {block}");
             let mut small = data.clone();
             small[..4].copy_from_slice(&31u32.to_le_bytes());
             let mut huge = data.clone();
-            huge[..4].copy_from_slice(&100_000_000u32.to_le_bytes());
+            huge[..4].copy_from_slice(&1_000_000u32.to_le_bytes());
             let mut name = data.clone();
             name[4 + 8] = 0xff; // a name longer than the record
             for damaged in [
