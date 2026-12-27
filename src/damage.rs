@@ -174,7 +174,7 @@ impl SiteCount {
 
     /// The share of sites changed; `None` without sites.
     pub fn rate(&self) -> Option<f64> {
-        (self.sites > 0).then(|| self.changed as f64 / self.sites as f64)
+        (self.sites > 0).then_some(self.changed as f64 / self.sites as f64)
     }
 }
 

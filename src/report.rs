@@ -374,7 +374,7 @@ fn yes_no(b: bool) -> String {
 
 /// `100 num / den`, or `None` when nothing was counted.
 fn percent(num: u64, den: u64) -> Option<f64> {
-    (den > 0).then(|| 100.0 * num as f64 / den as f64)
+    (den > 0).then_some(100.0 * num as f64 / den as f64)
 }
 
 /// Damage rates by position from each end, in percent (index 0 = terminal base).
