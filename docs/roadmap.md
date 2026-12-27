@@ -66,7 +66,7 @@ pmdshodh follows [Semantic Versioning 2.0.0](https://semver.org/). Each release 
 - **`1.0.0-beta.N`:** the CLI, outputs and JSON summary are the candidate public API. Changes to them are still possible, each in a new beta.
 - **`1.0.0-rc.N`:** only fixes.
 
-The status word in the README and the PyPI classifier follow the version: alpha up to 0.4, beta from 0.5.0 through the release candidates, stable from 1.0.0 (decided 2026-12-27; before, beta began at `1.0.0-beta.1`). Milestone 13's criteria still decide when `1.0.0-beta.1` is released.
+The status word in the README and the PyPI classifier follow the version: alpha until 2026-12-27, beta from then through the release candidates (0.5.0 is the first beta release), stable from 1.0.0. Before, beta was to begin at `1.0.0-beta.1`. Milestone 13's criteria still decide when `1.0.0-beta.1` is released.
 
 **JSON `format_version`** is numbered apart from the program version. #102 freezes it with a compatibility policy; from then on it changes only in a minor release (before 1.0.0), in a new beta, or in a major release.
 
