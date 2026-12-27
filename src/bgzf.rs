@@ -25,6 +25,8 @@ const EOF_BLOCK: [u8; 28] = [
     0, 0, 0, 0, 0, 0, 0,
 ];
 
+pub static INFLATE_WAIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A block being compressed; its result arrives through the receiver.
 type Pending = mpsc::Receiver<io::Result<Vec<u8>>>;
 
@@ -176,8 +178,13 @@ impl<R: Read> Reader<R> {
             let Some(rx) = self.pending.pop_front() else {
                 return Ok(false);
             };
+            let t0 = std::time::Instant::now();
             let (data, error) = wait_for(&rx)
                 .unwrap_or_else(|| (Vec::new(), Some(io::Error::other("BGZF worker stopped"))));
+            INFLATE_WAIT.fetch_add(
+                t0.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             self.data = Arc::new(data);
             self.pos = 0;
             self.error = error;

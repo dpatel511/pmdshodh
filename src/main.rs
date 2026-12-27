@@ -844,6 +844,7 @@ fn scan(
         Ok(())
     };
     let mut n_read = 0u64;
+    let (start, mut t_read, mut t_wait, mut t_write) = (std::time::Instant::now(), 0.0, 0.0, 0.0);
     if threads == 1 {
         loop {
             let batch = read_batch(reader, reference, scoring, max_reads, &mut n_read)?;
@@ -874,10 +875,19 @@ fn scan(
         // A task that panicked drops its sender; the scope then re-raises that panic.
         let mut finish_oldest = |in_flight: &mut std::collections::VecDeque<_>| {
             let rx = in_flight.pop_front().unwrap();
-            finish(pmdshodh::bgzf::wait_for(&rx).expect("scoring task panicked")?)
+            let t0 = std::time::Instant::now();
+            let parts = pmdshodh::bgzf::wait_for(&rx).expect("scoring task panicked")?;
+            t_wait += t0.elapsed().as_secs_f64();
+            let t0 = std::time::Instant::now();
+            let done = finish(parts);
+            t_write += t0.elapsed().as_secs_f64();
+            done
         };
         let end = loop {
-            let batch = match read_batch(reader, reference, scoring, max_reads, &mut n_read) {
+            let t0 = std::time::Instant::now();
+            let read = read_batch(reader, reference, scoring, max_reads, &mut n_read);
+            t_read += t0.elapsed().as_secs_f64();
+            let batch = match read {
                 Ok(batch) if batch.is_empty() => break Ok(()),
                 Ok(batch) => batch,
                 Err(e) => break Err(e),
@@ -895,6 +905,13 @@ fn scan(
         // Earlier reads come first: report their errors before a read error.
         while !in_flight.is_empty() {
             finish_oldest(&mut in_flight)?;
+        }
+        if std::env::var_os("PMDSHODH_TIMERS").is_some() {
+            eprintln!(
+                "timers: wall {:.2} s; read {t_read:.2} s (waiting for inflate {:.2} s); waiting for scored batches {t_wait:.2} s; write {t_write:.2} s",
+                start.elapsed().as_secs_f64(),
+                pmdshodh::bgzf::INFLATE_WAIT.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e9,
+            );
         }
         end
     })
