@@ -7,7 +7,8 @@ Changes to the JSON run summary are listed with its `format_version`.
 ## [Unreleased]
 
 ### Changed
-- `score` is faster with many threads: each read's output line is now formatted on the thread pool, with the batch's scoring, not on the one thread that reads the input and writes the output ([#119](https://github.com/dpatel511/pmdshodh/issues/119)). Formatting on that thread was one reason `score` got slower above `-@8`. On BER11_L_NOuser (14 M reads, 16 threads, WSL, median of 7 runs), `score -@16 -o /dev/null` takes 6.2 s instead of 11.5 s, and `-@8` 6.9 s instead of 7.9 s. Output is unchanged, byte for byte.
+- `score`, `filter` and `damage` are faster with many threads ([#119](https://github.com/dpatel511/pmdshodh/issues/119)). One thread reads the input and writes the output, and all others wait for it; it also built every record, counted every score and formatted `score`'s lines, and adding threads made that work slower. Now it only steps over each record's length (BAM without `-r`) and writes finished output; the thread pool does the rest. On BER11_L_NOuser (14 M reads, 16 threads, WSL, median of 3 runs), `score -@16 -o /dev/null` takes 4.3 s instead of 12.3 s, and `-@8` 6.3 s instead of 8.8 s. Outputs are unchanged, byte for byte. With `-r`, BAM records are still built on the reading thread.
+- After an input error, `score` to standard output can hold more of the reads before the error than before; the error and the exit status are the same.
 - With `-r`, a read that is skipped anyway is no longer an input error when it runs past the end of its reference sequence; it is skipped as it is without `-r`, and the run exits 0 ([#165](https://github.com/dpatel511/pmdshodh/issues/165)). This covers reads skipped by `-m`, `--skip-flags`, `--no-clips` or `--no-indels`, for having no SEQ or no qualities, and, with `--pmdtools-compat`, for a hard clip or a one-base SEQ. Before, such a read stopped the run with exit 2 (`alignment ends at … but reference sequence … has … bases`); [#140](https://github.com/dpatel511/pmdshodh/issues/140) already did this for reads with `N` or `P` in their CIGAR. The same holds for a skipped read on a reference sequence that `-r` lacks, which stopped the run with `reference has no sequence named …`. A read that would be scored is still an input error in both cases, so no read is scored without its reference. The same applies to CRAM input. Outputs for other input are unchanged.
 
 ### Fixed
@@ -16,6 +17,8 @@ Changes to the JSON run summary are listed with its `format_version`.
   - a later bad record, from containers decoded at the same time, which one depending on timing;
   - a later container that was cut short;
   - a later container whose reference sequence was missing from `-r`, or did not match the header's `M5` checksum.
+- A BAM record with a corrupt size of up to 4 GB no longer takes that much memory before the input error is reported (BAM without `-r`, [#119](https://github.com/dpatel511/pmdshodh/issues/119)).
+- A BAM file whose first BGZF blocks hold fewer than 4 bytes is recognised as BAM; it was read as SAM and refused.
 - The CRAM fuzz target compiles again; it still used the reference loading API from before the #164 fix.
 - Two outputs on one stream are refused (exit 2) whatever they are called, as two `-` already were ([#136](https://github.com/dpatel511/pmdshodh/issues/136)): for example `filter -o - --summary /dev/stdout`, whose BAM and JSON ended up in one file, or `score --summary /dev/stdout` without `-o`. The message names both outputs.
 

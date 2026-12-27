@@ -165,6 +165,59 @@ impl Summary {
         }
     }
 
+    /// Add another summary's counts (same damage range). Integer sums, so the order does not
+    /// matter.
+    pub fn merge(&mut self, other: &Summary) {
+        // Every field is named, so that a new one cannot be left out.
+        let Summary {
+            input,
+            scored,
+            kept,
+            removed_by_threshold,
+            no_informative_sites,
+            kept_at_threshold,
+            skipped,
+            flags,
+            histogram,
+            underflow,
+            overflow,
+            length_scored,
+            length_kept,
+            md_agree,
+            md_disagree,
+            md_absent,
+            damage,
+            pattern,
+        } = other;
+        self.input += input;
+        self.scored += scored;
+        self.kept += kept;
+        self.removed_by_threshold += removed_by_threshold;
+        self.no_informative_sites += no_informative_sites;
+        self.underflow += underflow;
+        self.overflow += overflow;
+        self.md_agree += md_agree;
+        self.md_disagree += md_disagree;
+        self.md_absent += md_absent;
+        let add = |a: &mut [u64], b: &[u64]| a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
+        add(&mut self.kept_at_threshold, kept_at_threshold);
+        add(&mut self.skipped, skipped);
+        add(&mut self.histogram, histogram);
+        for (key, n) in flags {
+            *self.flags.entry(key).or_default() += n;
+        }
+        for (mine, theirs) in [
+            (&mut self.length_scored, length_scored),
+            (&mut self.length_kept, length_kept),
+        ] {
+            for (length, n) in theirs {
+                *mine.entry(*length).or_default() += n;
+            }
+        }
+        self.damage.merge(damage);
+        self.pattern.merge(pattern);
+    }
+
     pub fn skipped(&self) -> &[u64] {
         &self.skipped
     }
@@ -289,6 +342,57 @@ mod tests {
             params: Params::default(),
             min_baseq: 0,
             pmdtools_compat: false,
+        }
+    }
+
+    /// Counting reads in parts and adding the parts gives the summary of counting them together.
+    #[test]
+    fn merged_parts_equal_the_whole() {
+        let reads: Vec<(f64, usize)> = (0..200u32)
+            .map(|i| (f64::from(i) / 3.0 - 25.0, 30 + i as usize % 9))
+            .collect();
+        let count = |reads: &[(f64, usize)]| {
+            let mut s = Summary::new(5);
+            for (i, &(pmds, length)) in reads.iter().enumerate() {
+                s.add_input(Flags::from(if length % 2 == 0 { 0x410 } else { 0xb01 }));
+                match i % 5 {
+                    0 => s.add_skipped(SkipReason::ALL[length % SkipReason::ALL.len()]),
+                    k => {
+                        let n_sites = length as u32 % 3;
+                        let kept = [None, Some(true), Some(false)][length % 3];
+                        s.add_scored(&ReadScore { pmds, n_sites }, length, kept);
+                        s.add_md_check(
+                            [MdCheck::Agrees, MdCheck::Disagrees, MdCheck::Absent][k % 3],
+                        );
+                        let refs = vec![Some(b'C'); length];
+                        let seq = vec![b'T'; length];
+                        let qual = vec![30; length];
+                        s.damage.add_read(&seq, &qual, &refs, false, &settings());
+                    }
+                }
+            }
+            s
+        };
+        let json = |s: &Summary| {
+            s.to_json(&RunInfo {
+                subcommand: "filter",
+                command: String::new(),
+                input: String::new(),
+                input_format: "bam",
+                settings: settings(),
+                filters: ReadFilters::default(),
+                threshold: None,
+                upper_threshold: None,
+                reference: Some("ref".into()),
+            })
+        };
+        // Parts of a multiple of 5 reads, so that each read is counted the same way.
+        for part in [5, 35, 200] {
+            let mut merged = Summary::new(5);
+            for reads in reads.chunks(part) {
+                merged.merge(&count(reads));
+            }
+            assert_eq!(json(&merged), json(&count(&reads)));
         }
     }
 
