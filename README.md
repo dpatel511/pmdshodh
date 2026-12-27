@@ -347,6 +347,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+- **Contributing:** see [CONTRIBUTING.md](https://github.com/dpatel511/pmdshodh/blob/main/CONTRIBUTING.md).
 - **Reference data:** the tests compare against values produced by PMDtools 0.60, stored in `tests/data/`. The scripts in `tests/oracle/` regenerate them; they need PMDtools 0.60 on Linux or WSL.
 - **Readable model:** `tests/oracle/pmd_reference.py` is a short Python version of the scoring model.
 - **Background:** research, design decisions, black-box findings and the 0.3 audit are in [docs/](https://github.com/dpatel511/pmdshodh/tree/main/docs). Changes are listed in [CHANGELOG.md](https://github.com/dpatel511/pmdshodh/blob/main/CHANGELOG.md).
