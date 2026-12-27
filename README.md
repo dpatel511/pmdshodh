@@ -17,7 +17,7 @@
 
 pmdshodh scores every read in a SAM, BAM or CRAM file for ancient DNA damage, keeps or removes reads by score, and summarises damage patterns. It uses the scoring model of [PMDtools](https://github.com/pontussk/PMDtools) 0.60 and fixes PMDtools' known errors by default; `--pmdtools-compat` reproduces PMDtools for comparisons. It reads and writes alignments directly and runs on multiple threads.
 
-> **Status: alpha.** Scores have been validated read by read against PMDtools on real and synthetic data ([validation](#validation)).
+> **Status: beta.** Ready to use on real data. With `--pmdtools-compat`, scores match PMDtools 0.60 read by read on 37.6 million real reads ([benchmarks](https://github.com/dpatel511/pmdshodh/blob/main/docs/benchmarks.md), [validation](#validation)); the default mode also fixes PMDtools' known errors ([differences](#differences-that-change-scores)). The JSON summary is stable. Options may still change before 1.0, and every change is listed in the changelog.
 
 ## Contents
 
