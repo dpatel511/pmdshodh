@@ -468,6 +468,7 @@ fn window(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use noodles::core::Position;
     use noodles::sam::alignment::io::Write as _;
 
     /// A CRAM written by noodles with one container of reads on the second of two sequences.
@@ -651,6 +652,17 @@ mod tests {
             let e = first_error(span).unwrap();
             assert_eq!(e, format!("{read}: alignment is outside its CRAM slice"));
         }
+    }
+
+    #[test]
+    fn slice_part_contains_only_ranges_inside_it() {
+        let position = |n: usize| Position::new(n).unwrap();
+        // Bases 5 to 10, 0-based 4..10.
+        let part = Interval::from(position(5)..=position(10));
+        for (range, inside) in [(4..10, true), (6..8, true), (3..8, false), (6..11, false)] {
+            assert_eq!(contains(&part, &range), inside, "{range:?}");
+        }
+        assert!(contains(&Interval::from(..), &(0..100)));
     }
 
     /// CRC-32 (IEEE), as CRAM 3 container headers carry.
