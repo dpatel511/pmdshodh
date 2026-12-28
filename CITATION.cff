@@ -8,8 +8,8 @@ authors:
     given-names: "Dev"
     orcid: "https://orcid.org/0009-0000-3354-4731"
 # Update both with every release.
-version: "0.4.3"
-date-released: "2026-12-18"
+version: "0.5.0"
+date-released: "2026-12-29"
 license: MIT
 repository-code: "https://github.com/dpatel511/pmdshodh"
 keywords:

@@ -336,7 +336,7 @@ Sections 1–11 are the records of their dates. This section says what has chang
   - a check of the damage pattern against `--library` and `--treatment` (#96, src/mode_check.rs). It calls a pattern only with at least 500 sites behind each rate and a z statistic of at least 5;
   - the number of reads `filter -t T` would keep for T = 1, 2, 3 and 5 (#97).
 - **JSON run summary:** `format_version` 5, frozen in 0.4.0 under the compatibility policy in the README (§6, #102).
-- **Outputs** are written under a temporary name and renamed when the run succeeds. They are removed if a signal ends the run. Not yet released (#163): `/dev/stdout`, `/dev/stderr` and `/dev/fd/N` are written to the open stream or descriptor in place, and two outputs on one stream are refused.
+- **Outputs** are written under a temporary name and renamed when the run succeeds. They are removed if a signal ends the run. Since 0.5.0 (#163): `/dev/stdout`, `/dev/stderr` and `/dev/fd/N` are written to the open stream or descriptor in place, and two outputs on one stream are refused.
 - **CRAM** is input only. CRAM output is still deferred (§11).
 
 ### 12.2 Design inputs from the research (for decision)
