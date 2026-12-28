@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use noodles_util::alignment;
 
 use noodles::sam::alignment::Record as _;
+use noodles::sam::header::record::value::{Map, map};
 use pmdshodh::mode_check::ModeCheck;
 use pmdshodh::model::Params;
 use pmdshodh::reads::{
@@ -1440,6 +1442,62 @@ fn pg_command_line() -> String {
         .collect()
 }
 
+/// Add a program to the header after the last program of each chain: one `@PG` line per program
+/// that no other program names in its `PP`, or a single line without `PP` if there is none.
+/// samtools does the same, but if there are chains it leaves out programs with no link to or from
+/// another program in the header. The IDs
+/// and their order are those of noodles' `Programs::add`, which refuses a `PP` that names a missing
+/// program or closes a loop, never returns for some loops (#190), and refuses an ID in use.
+fn add_program(
+    programs: &mut noodles::sam::header::Programs,
+    name: &str,
+    program: &Map<map::Program>,
+) {
+    let programs = programs.as_mut();
+    let mut last: Vec<Vec<u8>> = programs.keys().map(|id| id.to_vec()).collect();
+    let mut at: HashMap<Vec<u8>, usize> = last.iter().cloned().zip(0..).collect();
+    for (id, program) in programs.iter() {
+        let previous = program
+            .other_fields()
+            .get(&map::program::tag::PREVIOUS_PROGRAM_ID);
+        // A program that names itself still ends its chain.
+        if let Some(previous) = previous.filter(|previous| *previous != id)
+            && let Some(i) = at.remove(previous.as_slice())
+        {
+            last.swap_remove(i);
+            if let Some(moved) = last.get(i) {
+                at.insert(moved.clone(), i);
+            }
+        }
+    }
+    let name_taken = programs.contains_key(name.as_bytes());
+    let previous: Vec<Option<Vec<u8>>> = if last.is_empty() {
+        vec![None]
+    } else {
+        last.into_iter().map(Some).collect()
+    };
+    for (i, previous) in previous.into_iter().enumerate() {
+        let mut id = name.as_bytes().to_vec();
+        if let Some(previous) = previous.as_ref().filter(|_| i > 0 || name_taken) {
+            id.push(b'-');
+            id.extend(previous);
+        }
+        let taken = id.clone();
+        let mut n = 0;
+        while programs.contains_key(id.as_slice()) {
+            n += 1;
+            id = [&taken[..], format!(".{n}").as_bytes()].concat();
+        }
+        let mut program = program.clone();
+        if let Some(previous) = previous {
+            program
+                .other_fields_mut()
+                .insert(map::program::tag::PREVIOUS_PROGRAM_ID, previous.into());
+        }
+        programs.insert(id.into(), program);
+    }
+}
+
 /// Write JSON to an output opened before the run, and commit it.
 fn write_json(
     (output, mut w): (Output, Box<dyn Write + Send>),
@@ -2123,11 +2181,10 @@ fn check_outputs(
 }
 
 fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
-    use noodles::sam;
     use noodles::sam::alignment::RecordBuf;
     use noodles::sam::alignment::record::data::field::Tag;
     use noodles::sam::alignment::record_buf::data::field::Value;
-    use noodles::sam::header::record::value::{Map, map::program::tag as pg};
+    use noodles::sam::header::record::value::map::program::tag as pg;
 
     let (settings, filters) = args.model.settings().map_err(Failure::Input)?;
     for (name, bound) in [
@@ -2169,16 +2226,13 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
 
     // The @PG line goes into the input header itself: reading uses only its reference
     // sequences, and a copy costs as much as the header (#111).
-    let program = Map::<sam::header::record::value::map::Program>::builder()
+    let program = Map::<map::Program>::builder()
         .insert(pg::NAME, "pmdshodh")
         .insert(pg::VERSION, env!("CARGO_PKG_VERSION"))
         .insert(pg::COMMAND_LINE, pg_command_line())
         .build()
         .map_err(|e| Failure::Runtime(format!("cannot build @PG line: {e}")))?;
-    header
-        .programs_mut()
-        .add("pmdshodh", program)
-        .map_err(|e| Failure::Runtime(format!("cannot add @PG line: {e}")))?;
+    add_program(header.programs_mut(), "pmdshodh", &program);
 
     // Both outputs are created before any record is read, so a bad path fails at once.
     let (output, sink) = Output::open(Some(&args.output))?;

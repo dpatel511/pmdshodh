@@ -199,6 +199,85 @@ fn output_header_gains_one_pg_line() {
     assert!(pg[0].contains("ID:pmdshodh") && pg[0].contains("CL:") && pg[0].contains("filter"));
 }
 
+/// The `@PG` lines of the input stay as they are, and filter's own line follows every program that
+/// no other one names in its PP. samtools accepts all these headers too. noodles refuses a PP that names a missing
+/// program or closes a loop, and never returned for a program outside a loop that links into it
+/// (#190).
+#[test]
+fn pg_line_is_added_to_any_program_chains() {
+    let dir = tmp_dir("filter_pg_chains");
+    let program = |(id, previous): &(&str, &str)| match *previous {
+        "" => format!("@PG\tID:{id}"),
+        previous => format!("@PG\tID:{id}\tPP:{previous}"),
+    };
+    type Programs = &'static [(&'static str, &'static str)];
+    let cases: [(&str, Programs, Programs); 11] = [
+        ("none", &[], &[("pmdshodh", "")]),
+        ("one", &[("a", ""), ("b", "a")], &[("pmdshodh", "b")]),
+        (
+            "several",
+            &[("a", ""), ("b", ""), ("c", ""), ("d", "a")],
+            &[("pmdshodh", "d"), ("pmdshodh-b", "b"), ("pmdshodh-c", "c")],
+        ),
+        (
+            "again",
+            &[("pmdshodh", ""), ("b", "pmdshodh")],
+            &[("pmdshodh-b", "b")],
+        ),
+        ("missing", &[("a", "gone")], &[("pmdshodh", "a")]),
+        (
+            "missing and more",
+            &[("a", "gone"), ("b", "a"), ("c", "")],
+            &[("pmdshodh", "c"), ("pmdshodh-b", "b")],
+        ),
+        ("itself", &[("a", "a")], &[("pmdshodh", "a")]),
+        ("loop", &[("b", "c"), ("c", "b")], &[("pmdshodh", "")]),
+        (
+            "loop beside a chain",
+            &[("x", ""), ("b", "c"), ("c", "b")],
+            &[("pmdshodh", "x")],
+        ),
+        (
+            "into a loop",
+            &[("a", "b"), ("b", "c"), ("c", "b")],
+            &[("pmdshodh", "a")],
+        ),
+        (
+            "name taken",
+            &[("pmdshodh", "c"), ("c", "pmdshodh")],
+            &[("pmdshodh.1", "")],
+        ),
+    ];
+    for (case, before, added) in cases {
+        let before: Vec<String> = before.iter().map(program).collect();
+        let (input, bam, out) = (dir.join("in.sam"), dir.join("out.bam"), dir.join("out.sam"));
+        let mut text = "@SQ\tSN:c1\tLN:100\n".to_string();
+        before.iter().for_each(|l| text += &format!("{l}\n"));
+        text += "r\t0\tc1\t1\t60\t8M\t*\t0\t0\tACGGACGT\tIIIIIIII\tMD:Z:3T4\n";
+        fs::write(&input, text).unwrap();
+        for out in [&out, &bam] {
+            let o = run(&["filter", "--quiet", "-t", "-100", s(&input), "-o", s(out)]);
+            assert!(o.status.success(), "{case}: {}", stderr(&o));
+        }
+        let text = fs::read_to_string(&out).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("@PG")).collect();
+        assert_eq!(lines[..before.len()], before[..], "{case}");
+        // ID and PP of the new lines; PN, VN and CL are between them.
+        let new: Vec<(&str, &str)> = lines[before.len()..]
+            .iter()
+            .map(|l| {
+                let field = |tag| l.split('\t').find_map(|f| f.strip_prefix(tag));
+                assert_eq!(field("PN:"), Some("pmdshodh"));
+                (field("ID:").unwrap(), field("PP:").unwrap_or(""))
+            })
+            .collect();
+        assert_eq!(new, added, "{case}");
+        let (header, records) = read_records(&bam);
+        assert_eq!(header.programs().as_ref().len(), lines.len(), "{case}");
+        assert_eq!(records.len(), 1, "{case}");
+    }
+}
+
 #[test]
 fn stdout_carries_only_the_bam_and_the_summary_goes_to_stderr() {
     let input = data("reads_random.sam");
