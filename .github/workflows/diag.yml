@@ -1,0 +1,38 @@
+name: Diagnose macOS FIFO hang
+on:
+  push:
+    branches: ["diag/macos-fifo"]
+permissions:
+  contents: read
+jobs:
+  plain:
+    runs-on: macos-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers; python3 diag.py
+  suite:
+    runs-on: macos-latest
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        filter: ["fifo", "report", ""]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --no-run --test cli 2>&1 | tee b.txt
+      - shell: bash
+        run: |
+          b=$(grep -oE 'Executable .*\((.*)\)' b.txt | sed 's/.*(\(.*\))/\1/')
+          end=$((SECONDS+420)); n=0; hung=0
+          while [ $SECONDS -lt $end ] && [ $hung -lt 3 ]; do
+            n=$((n+1)); "$b" ${{ matrix.filter }} > out.txt 2>&1 & p=$!
+            for i in $(seq 1 450); do kill -0 $p 2>/dev/null || break; sleep 0.1; done
+            if kill -0 $p 2>/dev/null; then
+              hung=$((hung+1)); echo "== run $n hangs"; ps -axo pid,ppid,stat,command | grep -E 'pmdshodh|cli-' | grep -v grep || true
+              sample $p 1 2>/dev/null | sed -n '/Call graph/,/Total number/p' | cut -c1-200 | head -90 || true
+              kill -9 $p || true; pkill -9 pmdshodh || true
+            fi
+          done
+          echo "RESULT filter='${{ matrix.filter }}' runs $n, hung $hung"
