@@ -175,7 +175,7 @@ The defaults are close to the best any damage curve can do on double-stranded li
 
 - Kept records are unchanged (identical when decoded) apart from the optional score tag, and input order is preserved.
 - The input header is copied, and one `@PG` line records the command.
-- From CRAM input, records are written as stored in the CRAM. MD and NM tags that htslib left out, because it can regenerate them, are not added back ([limitations](#limitations)).
+- From CRAM input, kept records equal those `samtools view` gives: MD and NM tags that the CRAM does not store are added, and stored ones are kept. A CRAM written without a reference (`no_ref`) gets them too; samtools adds none there.
 - The output format comes from a `.bam` or `.sam` extension (any case). For stdout and devices, which have none, `--output-format` decides, BAM by default: `-o /dev/null --summary run.json` keeps only the summary.
 - Output files are written under a temporary name and renamed only on success, so a failed run never leaves a partial file. A symlink is followed and the file it points to is replaced. FIFOs and devices (`/dev/null`, `NUL` on Windows, `/dev/stdout`, `>(...)`) are written in place.
 - If Ctrl-C, SIGTERM (for example a scheduler's time limit) or SIGHUP ends the run, the temporary files are removed first, and the process still ends by that signal (status 130, 143 or 129).
@@ -316,8 +316,7 @@ The complete list, with reasoning: [docs/design.md](https://github.com/dpatel511
 
 ## Limitations
 
-- **CRAM** is input only; `filter` writes SAM or BAM.
-- **MD and NM from CRAM:** kept records have no MD or NM tag unless the CRAM stored one. htslib usually leaves these tags out and regenerates them on decoding; pmdshodh does not. Run `samtools calmd` on the output if a later step needs MD.
+- **CRAM** is input only; `filter` writes SAM or BAM. To get CRAM, end with samtools: `pmdshodh filter -t 3 -r ref.fa in.cram -o - | samtools view -C -T ref.fa -o out.cram -`.
 - **CRAM reference:** CRAM input must be scored against the reference it was written with, so a masked FASTA (as nf-core/eager uses to mask positions) fails the checksum check. Mask BAM input instead, or decode the CRAM to BAM first.
 - **CRAM speed and memory:** CRAM input loads whole reference sequences, because noodles decodes against them. Measured with 0.2.1 on 2026-11-17, before the CRAM work of 0.4.1 and 0.4.3 (CHANGELOG), with `filter -r -@ 8`, CRAM took 38.7 s (horse) and 58.5 s (human) with peak memory of 1,190 MB and 1,248 MB, against 12.6 s and 14.8 s with 112 MB for the same reads as BAM (median of 5 runs, [docs/benchmarks.md](https://github.com/dpatel511/pmdshodh/blob/main/docs/benchmarks.md)). CRAM input also checks every reference sequence against its checksum ([docs/design.md](https://github.com/dpatel511/pmdshodh/blob/main/docs/design.md) §11).
 - **Last-digit differences between platforms:** each platform's math library rounds `ln` and `powf` differently. On the test fixture, Windows differed from Linux and macOS by at most 1.8e-15. Only a score this close to a threshold could be filtered differently.

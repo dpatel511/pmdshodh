@@ -1848,22 +1848,25 @@ fn cram_input_matches_its_sam_and_needs_the_reference() {
     };
     let kept = records(sam);
     assert!(!kept.is_empty() && kept.len() < 400, "{} kept", kept.len());
-    assert_eq!(records(cram), kept);
+    // The SAM has MD but no NM; from CRAM, NM is added as `samtools view` does (#146).
+    let without_nm = |lines: Vec<String>| -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| {
+                let (nm, rest): (Vec<&str>, Vec<&str>) =
+                    l.split('\t').partition(|f| f.starts_with("NM:i:"));
+                assert_eq!(nm.len(), 1, "{l}");
+                rest.join("\t")
+            })
+            .collect()
+    };
+    assert_eq!(without_nm(records(cram)), kept);
 
     // CRAMs written by samtools 1.25 (htslib 1.25) from these same reads.sam and ref.fa, in a
     // directory holding just those files:
     //   samtools view --no-PG -C --output-fmt-option version=3.0 -T ref.fa -o reads_htslib_3.0.cram reads.sam
-    // and likewise for 3.1. htslib does not store an MD tag it can regenerate from the reference,
-    // and pmdshodh does not regenerate it, so kept records are the SAM records without MD.
-    let without_md: Vec<String> = kept
-        .iter()
-        .map(|l| {
-            l.split('\t')
-                .filter(|f| !f.starts_with("MD:Z:"))
-                .collect::<Vec<_>>()
-                .join("\t")
-        })
-        .collect();
+    // and likewise for 3.1. htslib does not store an MD tag it can regenerate from the reference;
+    // `filter` adds it back.
     for version in ["3.0", "3.1"] {
         let htslib = data(&format!("reads_htslib_{version}.cram"));
         let htslib = htslib.to_str().unwrap();
@@ -1875,7 +1878,7 @@ fn cram_input_matches_its_sam_and_needs_the_reference() {
                 "CRAM {version} {compat:?}: scores differ from SAM"
             );
         }
-        assert_eq!(records(htslib), without_md, "CRAM {version}");
+        assert_eq!(without_nm(records(htslib)), kept, "CRAM {version}");
     }
 
     let o = run(&["score", "--quiet", cram]);
@@ -1946,7 +1949,7 @@ fn cram_input_matches_its_sam_and_needs_the_reference() {
 /// htslib decodes it back to pairs.sam (`--input-fmt-option decode_md=0`). pairs_empty.cram is
 /// the same command on the SAM's header lines only.
 ///
-/// Scores and kept records (mate fields included) equal those from the SAM. Multi-reference
+/// Scores and kept records (mate fields included) equal those from the SAM, with MD and NM added. Multi-reference
 /// slices carry no reference MD5, so a reference with one base changed under a read was decoded
 /// silently (wrong read bases and scores, exit 0); it must be rejected via the header's M5.
 #[test]
@@ -1998,7 +2001,20 @@ fn cram_multi_reference_slice_pairs_and_wrong_reference() {
         };
         let from_cram = kept(cram);
         assert_eq!(from_cram.len(), 5);
-        assert_eq!(from_cram, kept(sam), "-@ {threads}");
+        // The SAM has no MD or NM; from the CRAM they are those `samtools view` gives (#146).
+        let tags = [
+            "MD:Z:20T19\tNM:i:1",
+            "MD:Z:20C16G2\tNM:i:2",
+            "MD:Z:0C19A19\tNM:i:2",
+            "MD:Z:20A19\tNM:i:1",
+            "MD:Z:2C17G19\tNM:i:2",
+        ];
+        let with_tags: Vec<String> = kept(sam)
+            .iter()
+            .zip(tags)
+            .map(|(l, tags)| format!("{l}\t{tags}"))
+            .collect();
+        assert_eq!(from_cram, with_tags, "-@ {threads}");
     }
 
     // One base changed on c2, inside read s1 (c2:11-50).

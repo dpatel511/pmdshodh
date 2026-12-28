@@ -11,6 +11,10 @@ use std::sync::Arc;
 use noodles::cram;
 use noodles::fasta;
 use noodles::sam;
+use noodles::sam::alignment::RecordBuf;
+use noodles::sam::alignment::record::cigar::{Op, op::Kind};
+use noodles::sam::alignment::record::data::field::Tag;
+use noodles::sam::alignment::record_buf::data::field::Value;
 use rayon::prelude::*;
 
 pub struct Reader {
@@ -306,6 +310,79 @@ fn decode_container<S>(
     Ok(())
 }
 
+/// Add the MD and NM tags that the CRAM does not store, as samtools does when it decodes (#146).
+/// htslib leaves these tags out when it can compute them. A tag that is stored is kept, also when
+/// it is wrong. Unlike samtools, this also covers CRAMs written with `no_ref`. New tags go before a final RG, where samtools writes them. `reference` holds the
+/// bases from the alignment start, as long as the CIGAR's reference span; the record has SEQ.
+pub fn add_md_nm(record: &mut RecordBuf, reference: &[u8]) {
+    let (md, nm) = (Tag::MISMATCHED_POSITIONS, Tag::EDIT_DISTANCE);
+    let data = record.data();
+    let missing = [md, nm].map(|tag| data.get(&tag).is_none());
+    if missing == [false; 2] {
+        return;
+    }
+    let (md_value, nm_value) = md_nm(
+        record.cigar().as_ref(),
+        record.sequence().as_ref(),
+        reference,
+    );
+    let data = record.data_mut();
+    let read_group = match data.keys().last() {
+        Some(Tag::READ_GROUP) => data.remove(&Tag::READ_GROUP),
+        _ => None,
+    };
+    if missing[0] {
+        data.insert(md, Value::from(md_value));
+    }
+    if missing[1] {
+        data.insert(nm, Value::from(nm_value));
+    }
+    if let Some((tag, value)) = read_group {
+        data.insert(tag, value);
+    }
+}
+
+/// MD and NM as samtools computes them: a read base matches if it equals the reference base and is
+/// not N; insertions and deletions count in NM by their length.
+fn md_nm(cigar: &[Op], read: &[u8], reference: &[u8]) -> (String, i32) {
+    use std::fmt::Write;
+    let (mut md, mut nm, mut matches) = (String::new(), 0, 0);
+    let (mut i, mut j) = (0, 0);
+    for op in cigar {
+        let n = op.len();
+        match op.kind() {
+            Kind::Match | Kind::SequenceMatch | Kind::SequenceMismatch => {
+                for (&base, &r) in read[i..i + n].iter().zip(&reference[j..j + n]) {
+                    if base.eq_ignore_ascii_case(&r) && r != b'N' {
+                        matches += 1;
+                    } else {
+                        // Writing to a String cannot fail.
+                        let _ = write!(md, "{matches}{}", char::from(r));
+                        matches = 0;
+                        nm += 1;
+                    }
+                }
+            }
+            Kind::Deletion => {
+                let _ = write!(md, "{matches}^");
+                md.extend(reference[j..j + n].iter().map(|&r| char::from(r)));
+                matches = 0;
+                nm += n;
+            }
+            Kind::Insertion => nm += n,
+            _ => {}
+        }
+        if op.kind().consumes_read() {
+            i += n;
+        }
+        if op.kind().consumes_reference() {
+            j += n;
+        }
+    }
+    let _ = write!(md, "{matches}");
+    (md, i32::try_from(nm).unwrap_or(i32::MAX))
+}
+
 /// A mapped record's reference bases, as a range of its reference sequence (`None` if unmapped).
 /// `sequence` keeps the last sequence used, and holds the record's.
 fn window(
@@ -351,7 +428,6 @@ fn window(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use noodles::sam::alignment::RecordBuf;
     use noodles::sam::alignment::io::Write as _;
 
     /// A CRAM written by noodles with one container of reads on the second of two sequences.
@@ -378,6 +454,63 @@ mod tests {
         }
         w.try_finish(&header).unwrap();
         (w.into_inner(), header, records, repository)
+    }
+
+    /// MD and NM as samtools 1.25 gives them for these alignments, from a CRAM without them (#146).
+    #[test]
+    fn md_and_nm_equal_samtools() {
+        let ops = |cigar: &str| -> Vec<Op> {
+            let record = format!("r\t0\tc\t1\t60\t{cigar}\t*\t0\t0\t*\t*\n");
+            let header = "@SQ\tSN:c\tLN:100\n".parse().unwrap();
+            let mut reader = sam::io::Reader::new(record.as_bytes());
+            let record = reader.record_bufs(&header).next().unwrap().unwrap();
+            record.cigar().as_ref().to_vec()
+        };
+        for (cigar, read, reference, md, nm) in [
+            ("12M", "ACGTACGTACGT", "ACGTACGTACGT", "12", 0),
+            ("12M", "TCGTATGTACGA", "ACGTACGTACGT", "0A4C5T0", 3),
+            // N never matches; other ambiguity codes match themselves.
+            ("12M", "GTACGTNNACAT", "GTACGTNNACRT", "6N0N2R1", 3),
+            ("10M", "GTNNACRTAC", "GTNNACRTAC", "2N0N6", 2),
+            ("5M2I5M", "ACGTATTCGTAC", "ACGTACGTAC", "10", 2),
+            ("5M3D5M", "ACGTAGCGTA", "ACGTACGTACGTA", "5^CGT0A4", 4),
+            ("5M3D2I5M", "ACGTAGGACGTA", "ACGTACGTACGTA", "5^CGT5", 5),
+            ("4M2D1M2D5M", "ACGTGCGTAC", "ACGTACGTACGTAC", "4^AC1^TA5", 4),
+            ("3S8M2S", "GGGTAGTACGTTT", "TACTACGT", "2C5", 1),
+            ("3H3=1X4=", "ACGGACGT", "ACGTACGT", "3T4", 1),
+        ] {
+            let got = md_nm(&ops(cigar), read.as_bytes(), reference.as_bytes());
+            assert_eq!(got, (md.to_string(), nm), "{cigar} {read}");
+        }
+    }
+
+    /// Missing tags go before a final RG; stored ones stay, also wrong ones.
+    #[test]
+    fn only_missing_md_and_nm_are_added() {
+        let header = "@SQ\tSN:c\tLN:100\n".parse().unwrap();
+        for (tags, expected) in [
+            ("", "MD:Z:3T4\tNM:i:1"),
+            ("XX:i:5\tRG:Z:g", "XX:i:5\tMD:Z:3T4\tNM:i:1\tRG:Z:g"),
+            ("NM:i:7", "NM:i:7\tMD:Z:3T4"),
+            ("MD:Z:8\tRG:Z:g", "MD:Z:8\tNM:i:1\tRG:Z:g"),
+            ("RG:Z:g\tNM:i:7\tMD:Z:8", "RG:Z:g\tNM:i:7\tMD:Z:8"),
+        ] {
+            let line = |tags: &str| {
+                let tags = if tags.is_empty() {
+                    ""
+                } else {
+                    &format!("\t{tags}")
+                };
+                format!("r\t0\tc\t1\t60\t8M\t*\t0\t0\tACGGACGT\tIIIIIIII{tags}\n")
+            };
+            let text = line(tags);
+            let mut reader = sam::io::Reader::new(text.as_bytes());
+            let mut record = reader.record_bufs(&header).next().unwrap().unwrap();
+            add_md_nm(&mut record, b"ACGTACGT");
+            let mut w = sam::io::Writer::new(Vec::new());
+            w.write_alignment_record(&header, &record).unwrap();
+            assert_eq!(String::from_utf8(w.into_inner()).unwrap(), line(expected));
+        }
     }
 
     #[test]
