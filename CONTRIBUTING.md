@@ -16,7 +16,7 @@ pmdshodh scores and filters reads by ancient DNA damage, and summarises that dam
 
 ## Build and test
 
-You need Rust 1.99 or newer.
+You need Rust 1.91 or newer.
 
 ```bash
 git clone https://github.com/dpatel511/pmdshodh.git
@@ -27,7 +27,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI runs the last three on Linux and macOS, and the tests with Rust 1.99. The tests need neither PMDtools nor samtools.
+CI runs the last three on Linux and macOS, and the tests with Rust 1.91. The tests need neither PMDtools nor samtools.
 
 If you change how input files are read, also run the matching fuzz target in `fuzz/` for a few minutes. This needs nightly Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
 

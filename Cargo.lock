@@ -511,9 +511,9 @@ dependencies = [
 
 [[package]]
 name = "noodles"
-version = "0.121.0"
+version = "0.122.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c98b02f042c965afe0beeb0d69cc543e37301902f248b5e29d8bbf6b38a52e4c"
+checksum = "27d07efbb64b08fcba46f011e0cad690a759d4b8fe89ac939e974025665f89a7"
 dependencies = [
  "noodles-bam",
  "noodles-bgzf",
@@ -525,9 +525,9 @@ dependencies = [
 
 [[package]]
 name = "noodles-bam"
-version = "0.100.0"
+version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db971abfc99705a280a3e8566c453bf624c8a9c7e67f68b2cc0a2c67adc2bccd"
+checksum = "6b4aaabf73700acdd67484c094527891235fc3fd64dd37c66e1d2528b78d4c04"
 dependencies = [
  "bstr",
  "indexmap",
@@ -540,14 +540,13 @@ dependencies = [
 
 [[package]]
 name = "noodles-bgzf"
-version = "0.54.0"
+version = "0.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7db3607b7eae53a5b5daf67bbcf8171b08869cff1d884bf486a11b0dc0bfa9bd"
+checksum = "10805729505b2f6d378b045a47ef1bd4c2f52e343e263447a7b0e7901a60eba6"
 dependencies = [
  "bytes",
  "crc32fast",
  "crossbeam-channel",
- "rayon",
  "zlib-rs",
 ]
 
@@ -562,9 +561,9 @@ dependencies = [
 
 [[package]]
 name = "noodles-cram"
-version = "0.104.0"
+version = "0.105.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d388c1351a9b9ee67e16bbf0aa9ba742c64c73b2be0774a804cbc2c65232e8d4"
+checksum = "8e750e5de14311afaf800926c16a212e848feebf02ad951de176f8279c0fa7b9"
 dependencies = [
  "bitflags",
  "bstr",
@@ -582,9 +581,9 @@ dependencies = [
 
 [[package]]
 name = "noodles-csi"
-version = "0.64.0"
+version = "0.65.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6129f02066db9e040dfb87ebda0ccb5eef3d9f56ba3e54de87045061c695b8b"
+checksum = "378e379c5de0c932fab7553a23e4bb8f639a32e0e803d6ef4df734d378bb938b"
 dependencies = [
  "bit-vec",
  "bstr",
@@ -595,9 +594,9 @@ dependencies = [
 
 [[package]]
 name = "noodles-fasta"
-version = "0.70.0"
+version = "0.71.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5b918d202f3242bbcb01829846fe4a18430f8ecf06c05977af7ddaf9306399e"
+checksum = "8460e75dc8d6f47c359368ffd3765a4f2292aafd231a982c015bde8093f79e73"
 dependencies = [
  "bstr",
  "memchr",
@@ -607,9 +606,9 @@ dependencies = [
 
 [[package]]
 name = "noodles-sam"
-version = "0.95.0"
+version = "0.96.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35e1ba513b621040cae026074e3d13183cd864c4c21872e9e107d0daf39a0d8c"
+checksum = "65244d074dc138b62f7bf3e89d27b9df21ba90a723c131d4b883384bf0835bfd"
 dependencies = [
  "bitflags",
  "bstr",
@@ -623,9 +622,9 @@ dependencies = [
 
 [[package]]
 name = "noodles-util"
-version = "0.90.0"
+version = "0.91.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1e89a52a5dad5b02aa631a3f645b3e5aade0cf57da672c92448012897e9d300"
+checksum = "f3d47328f1e6dddb86cee08e1fe4fb90a067889c5d287c97fd927f06454dd3ee"
 dependencies = [
  "bstr",
  "flate2",
