@@ -7,7 +7,6 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use noodles_util::alignment;
 
 use noodles::sam::alignment::Record as _;
-use pmdshodh::damage::{DamageCounts, PatternCounts};
 use pmdshodh::mode_check::ModeCheck;
 use pmdshodh::model::Params;
 use pmdshodh::reads::{
@@ -499,10 +498,12 @@ struct SummaryArgs {
     range: usize,
 }
 
-/// SAM and BAM go through noodles' reader; CRAM is decoded container by container on the pool.
-/// There is one per run, so the size of the larger variant does not matter.
+/// BAM without `-r` is cut into records here and read from them on the pool; SAM, BAM with `-r`
+/// and BAM without BGZF go through noodles' reader; CRAM is decoded container by container on the
+/// pool. There is one per run, so the size of the larger variant does not matter.
 #[allow(clippy::large_enum_variant)]
 enum InputReader {
+    Bam(pmdshodh::bgzf::Reader<io::BufReader<Box<dyn Read + Send>>>),
     Alignment(alignment::io::Reader<Box<dyn Read + Send>>),
     /// With the error of a later container held back until the containers before it are decoded
     /// (see `read_cram_batch`).
@@ -548,6 +549,7 @@ fn open_alignments(
     let reference_path = model.reference.as_deref();
     let mut reference = open_reference(reference_path)?;
     let cannot_read = |e: io::Error| Failure::Input(format!("cannot read {}: {e}", shown(path)));
+    let invalid_header = |e: io::Error| Failure::Input(format!("invalid header: {e}"));
     let mut input = io::BufReader::new(open_input(&path.to_path_buf())?);
     let head = input.fill_buf().map_err(cannot_read)?;
     // No bytes at all is not an alignment file (samtools refuses it too); it usually means an
@@ -564,10 +566,13 @@ fn open_alignments(
         )));
     }
     let mut source: Box<dyn BufRead + Send> = if bgzf {
-        Box::new(io::BufReader::new(pmdshodh::bgzf::Reader::new(
-            input,
-            model.threads > 1,
-        )))
+        let mut source = pmdshodh::bgzf::Reader::new(input, model.threads > 1);
+        let start = source.fill_buf().map_err(cannot_read)?;
+        if reference.is_none() && start.starts_with(b"BAM\x01") {
+            let header = pmdshodh::bam_header::read_header(&mut source).map_err(invalid_header)?;
+            return Ok((InputReader::Bam(source), header, None, InputFormat::Bam, 0));
+        }
+        Box::new(source)
     } else {
         Box::new(input)
     };
@@ -589,7 +594,6 @@ fn open_alignments(
         InputFormat::Sam
     };
     let mut source: Box<dyn Read + Send> = Box::new(source);
-    let invalid_header = |e: io::Error| Failure::Input(format!("invalid header: {e}"));
     let (reader, header) = if let InputFormat::Cram = format {
         let (Some(r), Some(p)) = (reference.as_mut(), reference_path) else {
             return Err(Failure::Input(format!(
@@ -698,136 +702,226 @@ fn check_reference_ids(
     Ok(())
 }
 
-/// Read every record (or the first `max_reads`), count it in `summary`, and pass scored reads to
-/// `on_scored`, which returns whether the read was kept (`None` when there is no filtering).
-/// Records read and scored per batch; bounds memory independently of the input size.
-const BATCH: usize = 10_000;
+/// Records per batch; bounds memory independently of the input size. A batch is one task of the
+/// pool.
+const BATCH: usize = 2_500;
 
-/// Read every record (or the first `max_reads`), count it in `summary`, and pass scored reads to
-/// `on_scored` in input order; it returns whether the read was kept (`None` without filtering).
-/// Scoring runs on the rayon thread pool; results and summary are independent of the thread count.
+/// Batches in flight at most. Beyond this many threads, reading the input is the limit.
+const MAX_BATCHES: usize = 64;
+
+/// Writes what a scored read adds to the output (`score`'s line, `filter`'s record) to the end of
+/// a buffer, and returns whether the read was kept (`None` without filtering). It runs on the pool,
+/// so the thread that reads the input only writes the buffers (#119).
+type Emit<'a> = &'a (
+        dyn Fn(&AlignmentRecord, &ReadScore, &mut Encoder) -> Result<Option<bool>, Failure> + Sync
+    );
+
+/// Output bytes: `get_mut` for text, or the BAM writer that appends encoded records to them.
+type Encoder = noodles::bam::io::Writer<Vec<u8>>;
+
+/// How to score a run's records.
+struct Scoring<'a> {
+    header: &'a noodles::sam::Header,
+    settings: &'a Settings,
+    filters: &'a ReadFilters,
+    range: usize,
+    /// Damage tables are only written to the JSON summary; counting them is a quarter of the work.
+    count_damage: bool,
+    emit: Emit<'a>,
+    /// Whether `emit` needs the whole record; if not, a CRAM record has only its name and flags.
+    full_record: &'a (dyn Fn(&ReadScore) -> bool + Sync),
+}
+
+/// What a stretch of the input gives: output, counts, and the error that ends it, if any. The
+/// output is that of the records before the error.
+struct Part {
+    out: Encoder,
+    counts: Summary,
+    error: Option<Failure>,
+}
+
+impl Scoring<'_> {
+    fn part(&self) -> Part {
+        Part {
+            out: Encoder::from(Vec::new()),
+            counts: Summary::new(self.range),
+            error: None,
+        }
+    }
+
+    /// Score a record; its bases are also counted in `part`.
+    fn process(
+        &self,
+        part: &mut Part,
+        record: &dyn noodles::sam::alignment::Record,
+        window: Option<&[u8]>,
+    ) -> Result<Outcome, String> {
+        let counts = &mut part.counts;
+        let damage = self.count_damage.then_some(&mut counts.damage);
+        // Counted in every run, for the mode check (src/mode_check.rs).
+        let pattern = Some(&mut counts.pattern);
+        process(record, self.settings, self.filters, window, damage, pattern)
+    }
+
+    /// [`Scoring::process`] for a BAM record (see `process_bam`).
+    fn process_bam(
+        &self,
+        part: &mut Part,
+        record: &noodles::bam::Record,
+        window: Option<&[u8]>,
+    ) -> Result<Outcome, String> {
+        let counts = &mut part.counts;
+        let damage = self.count_damage.then_some(&mut counts.damage);
+        let pattern = Some(&mut counts.pattern);
+        process_bam(record, self.settings, self.filters, window, damage, pattern)
+    }
+
+    /// Count a scored or skipped record in `part`, and add its output.
+    fn add(
+        &self,
+        part: &mut Part,
+        record: &AlignmentRecord,
+        flags: noodles::sam::alignment::record::Flags,
+        outcome: Result<Outcome, String>,
+    ) {
+        // Nothing after an error is written.
+        if part.error.is_some() {
+            return;
+        }
+        part.counts.add_input(flags);
+        match outcome {
+            Ok(Outcome::Scored { score, length, md }) => {
+                let end = part.out.get_ref().len();
+                match (self.emit)(record, &score, &mut part.out) {
+                    Ok(kept) => {
+                        part.counts.add_scored(&score, length, kept);
+                        part.counts.add_md_check(md);
+                    }
+                    Err(e) => {
+                        part.out.get_mut().truncate(end);
+                        part.error = Some(e);
+                    }
+                }
+            }
+            Ok(Outcome::Skipped(reason)) => part.counts.add_skipped(reason),
+            Err(msg) => {
+                let name = record.name().map_or_else(|| "*".into(), |n| n.to_string());
+                part.error = Some(Failure::Input(format!("read {name}: {msg}")));
+            }
+        }
+    }
+}
+
+/// Read every record (or the first `max_reads`), score and count it (`scoring`), add the counts to
+/// `summary`, and pass the output to `write` in input order. Output, summary and errors are
+/// independent of the thread count.
 ///
-/// With more than one thread, the stages overlap: the pool scores up to [`SCORED_AHEAD`] batches
-/// while one pool thread reads the next and consumes the oldest. That thread does all serial work
-/// (reading, consuming, writing) and runs other pool jobs (scoring, BGZF) while it waits. Batches are consumed in input
-/// order, so output and summary are the same as the sequential loop used with one thread.
-///
-/// CRAM records reach `on_scored` whole only if they were scored and `full_record` is true for
-/// their score; others keep only their name and flags (see [`Batch::score`]).
+/// With more than one thread, the stages overlap: the pool scores batches while one pool thread
+/// reads the next and writes the oldest's output. That thread does all serial work and runs other
+/// pool jobs (scoring, BGZF) while it waits. All others wait for it, so it does as little per
+/// record as it can, and touches as little as it can of what they read and write: on processors
+/// whose cores share a cache only in small groups, that is several times slower (#119).
 #[allow(clippy::too_many_arguments)]
 fn scan(
     reader: &mut InputReader,
-    header: &noodles::sam::Header,
     reference: &mut Option<Reference>,
-    settings: &Settings,
-    filters: &ReadFilters,
+    scoring: &Scoring,
     summary: &mut Summary,
-    count_damage: bool,
     max_reads: Option<u64>,
     threads: usize,
     progress: &mut display::Progress,
-    full_record: &(dyn Fn(&ReadScore) -> bool + Sync),
-    mut on_scored: impl FnMut(&AlignmentRecord, &ReadScore) -> Result<Option<bool>, Failure> + Send,
+    mut write: impl FnMut(&[u8]) -> Result<(), Failure> + Send,
 ) -> Result<(), Failure> {
-    // Damage tables are only written to the JSON summary; counting them is a quarter of the work.
-    let range = count_damage.then_some(summary.damage.range);
-    let skipped = |record: &AlignmentRecord| match record {
-        AlignmentRecord::Bam(b) => skipped_before_scoring_bam(b, settings, filters),
-        r => skipped_before_scoring(r, settings, filters),
+    // The first error ends the run; the output before it is still written.
+    let mut finish = |parts: Vec<Part>| {
+        for part in parts {
+            write(part.out.get_ref())?;
+            if let Some(e) = part.error {
+                return Err(e);
+            }
+            summary.merge(&part.counts);
+        }
+        Ok(())
     };
+    let mut n_read = 0u64;
     if threads == 1 {
-        let mut n_read = 0u64;
         loop {
-            let mut batch =
-                read_batch(reader, header, reference, &skipped, max_reads, &mut n_read)?;
+            let batch = read_batch(reader, reference, scoring, max_reads, &mut n_read)?;
             if batch.is_empty() {
                 return Ok(());
             }
             progress.tick(n_read);
-            let parts = batch.score(header, settings, filters, range, full_record)?;
-            let first = n_read - batch.len() as u64;
-            consume_batch(&batch.records, &parts, first, summary, &mut on_scored)?;
+            finish(batch.score(scoring)?)?;
         }
     }
 
+    // A CRAM batch is one container per thread, scored by as many tasks.
+    let ahead = match reader {
+        InputReader::Cram(..) => 2,
+        _ => (threads + 2).min(MAX_BATCHES),
+    };
     // The serial loop runs on a pool thread, so the pool's `threads` threads are all there is;
     // the calling thread just waits.
     rayon::scope(|s| {
-        let spawn = |mut batch: Batch| {
+        let spawn = |batch: Batch| {
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             s.spawn(move |_| {
-                let parts = batch.score(header, settings, filters, range, full_record);
-                let _ = tx.send((batch, parts));
+                let _ = tx.send(batch.score(scoring));
             });
             rx
         };
-        // A task that panicked drops its sender; the scope then re-raises that panic.
-        let join = |rx: std::sync::mpsc::Receiver<(Batch, Result<Scored, Failure>)>| {
-            pmdshodh::bgzf::wait_for(&rx).expect("scoring task panicked")
-        };
-        let mut n_read = 0u64;
-        let mut first = 0u64;
         let mut in_flight = std::collections::VecDeque::new();
-        let mut consume_oldest = |in_flight: &mut std::collections::VecDeque<_>| {
-            let (batch, parts) = join(in_flight.pop_front().unwrap());
-            consume_batch(&batch.records, &parts?, first, summary, &mut on_scored)?;
-            first += batch.len() as u64;
-            Ok::<(), Failure>(())
+        // A task that panicked drops its sender; the scope then re-raises that panic.
+        let mut finish_oldest = |in_flight: &mut std::collections::VecDeque<_>| {
+            let rx = in_flight.pop_front().unwrap();
+            finish(pmdshodh::bgzf::wait_for(&rx).expect("scoring task panicked")?)
         };
-        loop {
-            match read_batch(reader, header, reference, &skipped, max_reads, &mut n_read) {
-                Ok(batch) if !batch.is_empty() => {
-                    progress.tick(n_read);
-                    in_flight.push_back(spawn(batch));
-                }
-                Ok(_) => {
-                    while !in_flight.is_empty() {
-                        consume_oldest(&mut in_flight)?;
-                    }
-                    return Ok(());
-                }
-                Err(e) => {
-                    // Earlier reads come first: report their errors before the read error.
-                    while !in_flight.is_empty() {
-                        consume_oldest(&mut in_flight)?;
-                    }
-                    return Err(e);
-                }
+        let end = loop {
+            let batch = match read_batch(reader, reference, scoring, max_reads, &mut n_read) {
+                Ok(batch) if batch.is_empty() => break Ok(()),
+                Ok(batch) => batch,
+                Err(e) => break Err(e),
+            };
+            progress.tick(n_read);
+            let last = batch.error.is_some();
+            in_flight.push_back(spawn(batch));
+            if last {
+                break Ok(());
             }
-            if in_flight.len() > SCORED_AHEAD {
-                consume_oldest(&mut in_flight)?;
+            if in_flight.len() > ahead {
+                finish_oldest(&mut in_flight)?;
             }
+        };
+        // Earlier reads come first: report their errors before a read error.
+        while !in_flight.is_empty() {
+            finish_oldest(&mut in_flight)?;
         }
+        end
     })
 }
 
-/// Batches scored on the pool while the serial thread consumes an older one (several threads).
-const SCORED_AHEAD: usize = 2;
-
-/// Outcomes, damage counts (if counted) and pattern counts of one batch, in input order, one entry
-/// per scoring chunk.
-type Scored = Vec<(
-    Vec<Result<Outcome, String>>,
-    Option<DamageCounts>,
-    PatternCounts,
-)>;
-
-/// Records read together, and with `-r` each mapped record's reference window.
+/// Records read together.
 struct Batch {
-    records: Vec<AlignmentRecord>,
-    /// All windows back to back; `windows[i]` is record `i`'s range in it.
-    bases: Vec<u8>,
-    windows: Vec<Option<std::ops::Range<usize>>>,
-    /// CRAM containers still to decode into `records` (and score; their windows are not kept).
-    cram: Option<CramBatch>,
+    records: Records,
+    /// Records before this batch.
+    first: u64,
+    len: usize,
+    /// Why the input could not be read past these records.
+    error: Option<Failure>,
 }
 
-/// One CRAM container, decoded and scored ([`Batch::score`]).
-struct CramPart {
-    records: Vec<AlignmentRecord>,
-    outcomes: Vec<Result<Outcome, String>>,
-    damage: Option<DamageCounts>,
-    pattern: PatternCounts,
+enum Records {
+    /// `len` BAM records, still to be read from the decompressed input.
+    Bam(pmdshodh::bgzf::Cut),
+    /// Records, and with `-r` each mapped record's reference window.
+    Read {
+        records: Vec<AlignmentRecord>,
+        /// All windows back to back; `windows[i]` is record `i`'s range in it.
+        bases: Vec<u8>,
+        windows: Vec<Option<std::ops::Range<usize>>>,
+    },
+    /// CRAM containers still to decode.
+    Cram(CramBatch),
 }
 
 /// CRAM containers read on the serial thread and decoded with the batch's scoring, on the pool,
@@ -838,47 +932,88 @@ struct CramBatch {
     /// `M5` checks of the reference sequences this batch loaded, each with the first container
     /// that needs its sequence; a container is decoded only after the checks up to it pass.
     checks: std::sync::Mutex<Vec<(usize, pmdshodh::reference::Md5Check)>>,
-    /// Records kept (fewer than decoded when `max_reads` ends in this batch).
-    keep: usize,
-    /// Records before this batch.
-    first: u64,
 }
 
 impl Batch {
-    fn len(&self) -> usize {
-        self.records.len() + self.cram.as_ref().map_or(0, |c| c.keep)
-    }
-
+    /// Whether the input (or `max_reads`) has ended.
     fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.len == 0 && self.error.is_none()
     }
 
     /// Score the batch (on the pool).
-    ///
-    /// CRAM containers are decoded and scored together, one container per task, so a decoded
-    /// record need not be kept for scoring, nor its reference window copied (#121). A record is
-    /// kept whole only if it was scored and `full_record` is true for its score (for `filter`, a
-    /// read it writes); otherwise only its name and flags, which counting it and naming it in
-    /// errors use. Scores, counts and errors are those of scoring the whole records.
-    fn score(
-        &mut self,
-        header: &noodles::sam::Header,
-        settings: &Settings,
-        filters: &ReadFilters,
-        range: Option<usize>,
-        full_record: &(dyn Fn(&ReadScore) -> bool + Sync),
-    ) -> Result<Scored, Failure> {
+    fn score(self, scoring: &Scoring) -> Result<Vec<Part>, Failure> {
+        let mut part = scoring.part();
+        match self.records {
+            Records::Cram(c) => return c.score(scoring, self.first, self.len),
+            Records::Bam(cut) => {
+                let mut reader = noodles::bam::io::Reader::from(cut);
+                let mut record = AlignmentRecord::Bam(Default::default());
+                for n in self.first + 1..=self.first + self.len as u64 {
+                    let AlignmentRecord::Bam(bam) = &mut record else {
+                        unreachable!()
+                    };
+                    if let Err(e) = reader.read_record(bam) {
+                        part.error = Some(Failure::Input(format!("record {n}: {e}")));
+                    } else {
+                        let flags = bam.flags();
+                        let outcome = scoring.process_bam(&mut part, bam, None);
+                        scoring.add(&mut part, &record, flags, outcome);
+                    }
+                    if part.error.is_some() {
+                        break;
+                    }
+                }
+            }
+            Records::Read {
+                records,
+                bases,
+                windows,
+            } => {
+                for (i, record) in records.iter().enumerate() {
+                    let window = windows.get(i).cloned().flatten().map(|r| &bases[r]);
+                    match record.flags() {
+                        Err(e) => {
+                            let n = self.first + i as u64 + 1;
+                            part.error =
+                                Some(Failure::Input(format!("record {n}: invalid FLAG: {e}")));
+                        }
+                        Ok(flags) => {
+                            let outcome = match record {
+                                AlignmentRecord::Bam(b) => {
+                                    scoring.process_bam(&mut part, b, window)
+                                }
+                                r => scoring.process(&mut part, r, window),
+                            };
+                            scoring.add(&mut part, record, flags, outcome);
+                        }
+                    }
+                    if part.error.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        part.error = part.error.or(self.error);
+        Ok(vec![part])
+    }
+}
+
+impl CramBatch {
+    /// Decode and score the containers together, one per task, so a decoded record need not be
+    /// kept for scoring, nor its reference window copied (#121). A record is converted whole only
+    /// if it was scored and `full_record` is true for its score (for `filter`, a read it writes);
+    /// otherwise only its name and flags, which `score`'s line, the counts and errors use.
+    /// `first` is the number of records before the batch and `keep` the number kept (fewer than
+    /// decoded when `max_reads` ends in this batch).
+    fn score(self, scoring: &Scoring, first: u64, keep: usize) -> Result<Vec<Part>, Failure> {
         use noodles::sam::alignment::RecordBuf;
-        let Some(c) = self.cram.take() else {
-            return Ok(score_batch(self, settings, filters, range));
-        };
         // Errors name the record or container (decoding) or the reference sequence (M5 checks), not
         // the batch, which depends on the thread count (#133).
         let error = |e: io::Error| Failure::Input(e.to_string());
         // A failed check stops the batch at the first container that needs its sequence; the
         // containers before it are decoded first, and their errors reported first (#164).
         let mut failed: Option<(usize, io::Error)> = None;
-        for (k, check) in c.checks.into_inner().unwrap() {
+        for (k, check) in self.checks.into_inner().unwrap() {
             let result = pmdshodh::bgzf::wait_for(&check)
                 .unwrap_or_else(|| Err(io::Error::other("M5 check stopped")));
             if let Err(e) = result
@@ -887,78 +1022,93 @@ impl Batch {
                 failed = Some((k, e));
             }
         }
-        let decoded = failed.as_ref().map_or(c.containers.len(), |(k, _)| *k);
-        let new = || CramPart {
-            records: Vec::new(),
-            outcomes: Vec::new(),
-            damage: range.map(DamageCounts::new),
-            pattern: PatternCounts::default(),
-        };
-        let each = |part: &mut CramPart,
+        let decoded = failed.as_ref().map_or(self.containers.len(), |(k, _)| *k);
+        let each = |part: &mut Part,
                     record: &dyn noodles::sam::alignment::Record,
                     window: io::Result<Option<&[u8]>>| {
             // As in `read_batch`: a read whose window cannot be taken is an error unless it is
             // skipped anyway (#165). It is then not scored, so not converted (audit finding B9).
             let window = match window {
                 Ok(window) => window,
-                Err(_) if skipped_before_scoring(record, settings, filters) => None,
+                Err(_) if skipped_before_scoring(record, scoring.settings, scoring.filters) => None,
                 Err(e) => return Err(e),
             };
-            let (damage, pattern) = (part.damage.as_mut(), Some(&mut part.pattern));
-            let outcome = process(record, settings, filters, window, damage, pattern);
-            let whole = matches!(&outcome, Ok(Outcome::Scored { score, .. }) if full_record(score));
+            let outcome = scoring.process(part, record, window);
+            let whole = matches!(&outcome, Ok(Outcome::Scored { score, .. })
+                if (scoring.full_record)(score));
             let record = if whole {
-                RecordBuf::try_from_alignment_record(header, record)?
+                RecordBuf::try_from_alignment_record(scoring.header, record)?
             } else {
                 let mut kept = RecordBuf::default();
                 *kept.name_mut() = record.name().map(ToOwned::to_owned);
                 *kept.flags_mut() = record.flags()?;
                 kept
             };
-            part.records.push(AlignmentRecord::Cram(record));
-            part.outcomes.push(outcome);
+            let flags = record.flags();
+            scoring.add(part, &AlignmentRecord::Cram(record), flags, outcome);
             Ok(())
         };
         let parts = pmdshodh::cram::decode(
-            &c.containers[..decoded],
-            c.keep,
-            c.first,
-            &c.repository,
-            header,
-            new,
+            &self.containers[..decoded],
+            keep,
+            first,
+            &self.repository,
+            scoring.header,
+            || scoring.part(),
             each,
         )
         .map_err(error)?;
-        if let Some((_, e)) = failed {
-            return Err(error(e));
+        match failed {
+            Some((_, e)) => Err(error(e)),
+            None => Ok(parts),
         }
-        let mut scored = Vec::with_capacity(parts.len());
-        for part in parts {
-            self.records.extend(part.records);
-            scored.push((part.outcomes, part.damage, part.pattern));
-        }
-        Ok(scored)
-    }
-
-    fn window(&self, i: usize) -> Option<&[u8]> {
-        self.windows.get(i)?.clone().map(|r| &self.bases[r])
     }
 }
 
 /// Read up to [`BATCH`] records (CRAM: one container per pool thread); an empty batch means the
 /// end of the input (or of `max_reads`). With a reference, fetch each mapped record's window
 /// here, on the serial thread (CRAM: on the pool, while decoding). A read that cannot have its
-/// window fetched is an input error unless `skipped` says scoring skips it anyway (#165).
+/// window fetched is an input error unless scoring skips it anyway (#165).
 fn read_batch(
     reader: &mut InputReader,
-    header: &noodles::sam::Header,
     reference: &mut Option<Reference>,
-    skipped: &dyn Fn(&AlignmentRecord) -> bool,
+    scoring: &Scoring,
     max_reads: Option<u64>,
     n_read: &mut u64,
 ) -> Result<Batch, Failure> {
+    let first = *n_read;
+    let header = scoring.header;
+    let room = max_reads.map_or(BATCH, |m| (m - first).min(BATCH as u64) as usize);
+    let failed = |n: usize, e: io::Error| {
+        Some(Failure::Input(format!(
+            "record {}: {e}",
+            first + n as u64 + 1
+        )))
+    };
+    let mut error = None;
     let reader = match reader {
         InputReader::Alignment(reader) => reader,
+        InputReader::Bam(reader) => {
+            let mut cut = pmdshodh::bgzf::Cut::default();
+            let mut len = 0;
+            while len < room {
+                match reader.cut_bam_record(&mut cut) {
+                    Ok(true) => len += 1,
+                    Ok(false) => break,
+                    Err(e) => {
+                        error = failed(len, e);
+                        break;
+                    }
+                }
+            }
+            *n_read += len as u64;
+            return Ok(Batch {
+                records: Records::Bam(cut),
+                first,
+                len,
+                error,
+            });
+        }
         InputReader::Cram(reader, held) => {
             if let Some(e) = held.take() {
                 return Err(e);
@@ -966,44 +1116,56 @@ fn read_batch(
             return read_cram_batch(reader, held, header, reference, max_reads, n_read);
         }
     };
-    let mut batch = Batch {
-        records: Vec::with_capacity(BATCH),
-        bases: Vec::new(),
-        windows: Vec::new(),
-        cram: None,
+    let skipped = |record: &AlignmentRecord| match record {
+        AlignmentRecord::Bam(b) => skipped_before_scoring_bam(b, scoring.settings, scoring.filters),
+        r => skipped_before_scoring(r, scoring.settings, scoring.filters),
     };
-    while batch.len() < BATCH && max_reads.is_none_or(|m| *n_read < m) {
+    let mut records = Vec::with_capacity(room);
+    let (mut bases, mut windows) = (Vec::new(), Vec::new());
+    while records.len() < room {
         let mut record = AlignmentRecord::default();
-        let n = reader
-            .read_record(header, &mut record)
-            .map_err(|e| Failure::Input(format!("record {}: {e}", *n_read + 1)))?;
-        if n == 0 {
-            break;
+        match reader.read_record(header, &mut record) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                error = failed(records.len(), e);
+                break;
+            }
         }
-        *n_read += 1;
         if let Some(reference) = reference.as_mut() {
-            let from = batch.bases.len();
-            let window = match fetch_window(reference, header, &record, &mut batch.bases) {
+            let from = bases.len();
+            let window = match fetch_window(reference, header, &record, &mut bases) {
                 Ok(window) => window,
                 // Checked only when fetching fails, so reads that are fetched are not checked
                 // twice on this serial thread.
                 Err(_) if skipped(&record) => {
-                    batch.bases.truncate(from);
+                    bases.truncate(from);
                     None
                 }
                 Err(e) => {
                     let name = record.name().map_or_else(|| "*".into(), |n| n.to_string());
-                    return Err(Failure::Input(format!(
+                    error = Some(Failure::Input(format!(
                         "record {} (read {name}): {e}",
-                        *n_read
+                        first + records.len() as u64 + 1
                     )));
+                    break;
                 }
             };
-            batch.windows.push(window);
+            windows.push(window);
         }
-        batch.records.push(record);
+        records.push(record);
     }
-    Ok(batch)
+    *n_read += records.len() as u64;
+    Ok(Batch {
+        first,
+        len: records.len(),
+        records: Records::Read {
+            records,
+            bases,
+            windows,
+        },
+        error,
+    })
 }
 
 /// Read one CRAM container per pool thread and load their reference sequences; they are decoded
@@ -1024,16 +1186,8 @@ fn read_cram_batch(
     max_reads: Option<u64>,
     n_read: &mut u64,
 ) -> Result<Batch, Failure> {
-    let mut batch = Batch {
-        records: Vec::new(),
-        bases: Vec::new(),
-        windows: Vec::new(),
-        cram: None,
-    };
-    if max_reads.is_some_and(|m| *n_read >= m) {
-        return Ok(batch);
-    }
-    let room = max_reads.map(|m| m - *n_read);
+    let first = *n_read;
+    let room = max_reads.map(|m| m - first);
     let mut containers = Vec::new();
     let mut records = 0u64;
     while (containers.len() < rayon::current_num_threads() || records == 0)
@@ -1044,7 +1198,7 @@ fn read_cram_batch(
             Err(e) => {
                 *held = Some(Failure::Input(format!(
                     "CRAM container after record {}: {e}",
-                    *n_read + records
+                    first + records
                 )));
                 break;
             }
@@ -1086,17 +1240,17 @@ fn read_cram_batch(
             return Err(e);
         }
     }
-    if keep > 0 {
-        batch.cram = Some(CramBatch {
+    *n_read += keep;
+    Ok(Batch {
+        records: Records::Cram(CramBatch {
             containers,
             repository,
             checks: checks.into(),
-            keep: keep as usize,
-            first: *n_read,
-        });
-        *n_read += keep;
-    }
-    Ok(batch)
+        }),
+        first,
+        len: keep as usize,
+        error: None,
+    })
 }
 
 /// Append a mapped record's reference bases (alignment start, CIGAR reference span) to `bases`
@@ -1218,79 +1372,6 @@ fn check_reference(
         }));
     }
     Ok(missing)
-}
-
-fn score_batch(
-    batch: &Batch,
-    settings: &Settings,
-    filters: &ReadFilters,
-    range: Option<usize>,
-) -> Scored {
-    use rayon::prelude::*;
-    let chunk = batch.len().div_ceil(rayon::current_num_threads()).max(1);
-    batch
-        .records
-        .par_chunks(chunk)
-        .enumerate()
-        .map(|(c, records)| {
-            let mut damage = range.map(DamageCounts::new);
-            // Counted in every run, for the mode check (src/mode_check.rs).
-            let mut pattern = PatternCounts::default();
-            let outcomes = records
-                .iter()
-                .enumerate()
-                .map(|(k, r)| {
-                    let window = batch.window(c * chunk + k);
-                    let (d, p) = (damage.as_mut(), Some(&mut pattern));
-                    match r {
-                        AlignmentRecord::Bam(b) => process_bam(b, settings, filters, window, d, p),
-                        _ => process(r, settings, filters, window, d, p),
-                    }
-                })
-                .collect();
-            (outcomes, damage, pattern)
-        })
-        .collect()
-}
-
-/// Count a scored batch in `summary` and pass its scored reads to `on_scored`, in order.
-/// `first` is the number of records before this batch (for error messages).
-fn consume_batch(
-    batch: &[AlignmentRecord],
-    parts: &Scored,
-    first: u64,
-    summary: &mut Summary,
-    on_scored: &mut impl FnMut(&AlignmentRecord, &ReadScore) -> Result<Option<bool>, Failure>,
-) -> Result<(), Failure> {
-    let outcomes = parts.iter().flat_map(|(o, _, _)| o.iter());
-    for (k, (record, outcome)) in batch.iter().zip(outcomes).enumerate() {
-        let flags = record.flags().map_err(|e| {
-            Failure::Input(format!(
-                "record {}: invalid FLAG: {e}",
-                first + k as u64 + 1
-            ))
-        })?;
-        summary.add_input(flags);
-        match outcome {
-            Ok(Outcome::Scored { score, length, md }) => {
-                let kept = on_scored(record, score)?;
-                summary.add_scored(score, *length, kept);
-                summary.add_md_check(*md);
-            }
-            Ok(Outcome::Skipped(reason)) => summary.add_skipped(*reason),
-            Err(msg) => {
-                let name = record.name().map_or_else(|| "*".into(), |n| n.to_string());
-                return Err(Failure::Input(format!("read {name}: {msg}")));
-            }
-        }
-    }
-    for (_, damage, pattern) in parts {
-        if let Some(damage) = damage {
-            summary.damage.merge(damage);
-        }
-        summary.pattern.merge(pattern);
-    }
-    Ok(())
 }
 
 /// Largest --range: far beyond ancient DNA read lengths; each position costs memory per table.
@@ -1503,26 +1584,34 @@ fn run_score(args: &ScoreArgs) -> Result<(), Failure> {
 
     writeln!(out, "read_name\tflag\tpmds\tn_sites").map_err(&write_err)?;
     let mut summary = Summary::new(args.summary.range);
+    let scoring = Scoring {
+        header: &header,
+        settings: &settings,
+        filters: &filters,
+        range: args.summary.range,
+        count_damage: args.summary.summary.is_some(),
+        emit: &|record, s, out| {
+            let line = out.get_mut();
+            // Writing to a Vec cannot fail.
+            let _ = match record.name() {
+                Some(name) => write!(line, "{name}"),
+                None => write!(line, "*"),
+            };
+            let flag = record.flags().map(u16::from).unwrap_or_default();
+            let _ = writeln!(line, "\t{flag}\t{}\t{}", s.pmds, s.n_sites);
+            Ok(None)
+        },
+        full_record: &|_| false,
+    };
     let scanned = scan(
         &mut reader,
-        &header,
         &mut reference,
-        &settings,
-        &filters,
+        &scoring,
         &mut summary,
-        args.summary.summary.is_some(),
         None,
         args.model.threads,
         &mut progress,
-        &|_| false,
-        |record, s| {
-            let name = record
-                .name()
-                .map_or_else(|| "*".to_string(), |n| n.to_string());
-            let flag = record.flags().map(u16::from).unwrap_or_default();
-            writeln!(out, "{name}\t{flag}\t{}\t{}", s.pmds, s.n_sites).map_err(&write_err)?;
-            Ok(None)
-        },
+        |lines| out.write_all(lines).map_err(&write_err),
     );
     if let Err(e) = scanned {
         // Drop what is still buffered instead of flushing it: an error in the first records
@@ -1576,19 +1665,24 @@ fn run_damage(args: &DamageArgs) -> Result<(), Failure> {
         open_alignments(&args.input, &args.model)?;
     let json_out = Output::open(args.output.as_deref())?;
     let mut summary = Summary::new(args.range);
+    let scoring = Scoring {
+        header: &header,
+        settings: &settings,
+        filters: &filters,
+        range: args.range,
+        count_damage: true,
+        emit: &|_, _, _| Ok(None),
+        full_record: &|_| false,
+    };
     scan(
         &mut reader,
-        &header,
         &mut reference,
-        &settings,
-        &filters,
+        &scoring,
         &mut summary,
-        true,
         args.max_reads,
         args.model.threads,
         &mut progress,
-        &|_| false,
-        |_, _| Ok(None),
+        |_| Ok(()),
     )?;
     let fin = Finish {
         subcommand: "damage",
@@ -1661,10 +1755,10 @@ fn run_report(args: &ReportArgs) -> Result<(), Failure> {
 /// `RecordBuf` to set the tag decoded and re-encoded every field, on the one thread that writes.
 /// Here the record is encoded as read and the tag field is appended to its data, with which a BAM
 /// record ends (no `CG` field follows: the caller leaves out CIGARs too long for BAM). The encoded
-/// record, block size first, is left in `encoder`. False for a record that is not BAM or already
+/// record, block size first, is appended to `encoder`. False for a record that is not BAM or already
 /// has the tag; the caller then sets it through a `RecordBuf`, which replaces the field where it is.
 fn encode_tagged(
-    encoder: &mut noodles::bam::io::Writer<Vec<u8>>,
+    encoder: &mut Encoder,
     header: &noodles::sam::Header,
     record: &AlignmentRecord,
     tag: noodles::sam::alignment::record::data::field::Tag,
@@ -1678,9 +1772,9 @@ fn encode_tagged(
     if bam.data().get(&tag).is_some() {
         return Ok(false);
     }
-    encoder.get_mut().clear();
+    let start = encoder.get_ref().len();
     encoder.write_alignment_record(header, record)?;
-    let out = encoder.get_mut();
+    let out = &mut *encoder.get_mut();
     out.extend_from_slice(tag.as_ref());
     match tag_name {
         TagName::Pm => {
@@ -1693,9 +1787,9 @@ fn encode_tagged(
             out.push(0);
         }
     }
-    let block_size =
-        u32::try_from(out.len() - 4).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    out[..4].copy_from_slice(&block_size.to_le_bytes());
+    let block_size = u32::try_from(out.len() - start - 4)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    out[start..start + 4].copy_from_slice(&block_size.to_le_bytes());
     Ok(true)
 }
 
@@ -2106,62 +2200,67 @@ fn run_filter(args: &FilterArgs) -> Result<(), Failure> {
                 .upper_threshold
                 .is_none_or(|u| score.pmds < u && (score.n_sites > 0 || settings.pmdtools_compat))
     };
+    let emit = |record: &AlignmentRecord, score: &ReadScore, out: &mut Encoder| {
+        if !keep(score) {
+            return Ok(Some(false));
+        }
+        // score and damage read SAM without a header (`samtools view | ...`); a kept record
+        // can only be written if its references are @SQ lines.
+        let bad = |msg: &dyn std::fmt::Display| {
+            let name = record.name().map_or_else(|| "*".into(), |n| n.to_string());
+            Failure::Input(format!("read {name}: {msg}"))
+        };
+        check_reference_ids(record, &header).map_err(|msg| bad(&msg))?;
+        // A field that scoring does not read can still be one that cannot be written, such as
+        // NM:i:x: an input error naming the read, not a failure to write the output (#137).
+        let encode_err = |e: io::Error| bad(&e);
+        // BAM keeps a CIGAR of more than 65,535 operations in a CG tag. Written as read, such
+        // a record got the writer's CG tag besides the one in its data: two CG tags.
+        let long_cigar = record.cigar().len() > usize::from(u16::MAX);
+        let tagged = args.tag
+            && !long_cigar
+            && format == noodles_util::alignment::io::Format::Bam
+            && encode_tagged(out, &header, record, tag, args.tag_name, score.pmds)
+                .map_err(encode_err)?;
+        if tagged {
+            // Encoded as read with the tag appended.
+        } else if args.tag || long_cigar {
+            let mut buf =
+                RecordBuf::try_from_alignment_record(&header, record).map_err(encode_err)?;
+            if long_cigar {
+                buf.data_mut().remove(&Tag::new(b'C', b'G'));
+            }
+            if args.tag {
+                let value = match args.tag_name {
+                    TagName::Pm => Value::Float(score.pmds as f32),
+                    TagName::Ds => Value::String(pmdtools_ds_text(score.pmds).into()),
+                };
+                buf.data_mut().insert(tag, value);
+            }
+            encode(format, out, &header, &buf).map_err(encode_err)?;
+        } else {
+            encode(format, out, &header, record).map_err(encode_err)?;
+        }
+        Ok(Some(true))
+    };
+    let scoring = Scoring {
+        header: &header,
+        settings: &settings,
+        filters: &filters,
+        range: args.summary.range,
+        count_damage: args.summary.summary.is_some(),
+        emit: &emit,
+        full_record: &keep,
+    };
     scan(
         &mut reader,
-        &header,
         &mut reference,
-        &settings,
-        &filters,
+        &scoring,
         &mut summary,
-        args.summary.summary.is_some(),
         None,
         args.model.threads,
         &mut progress,
-        &keep,
-        |record, score| {
-            if !keep(score) {
-                return Ok(Some(false));
-            }
-            // score and damage read SAM without a header (`samtools view | ...`); a kept record
-            // can only be written if its references are @SQ lines.
-            let bad = |msg: &dyn std::fmt::Display| {
-                let name = record.name().map_or_else(|| "*".into(), |n| n.to_string());
-                Failure::Input(format!("read {name}: {msg}"))
-            };
-            check_reference_ids(record, &header).map_err(|msg| bad(&msg))?;
-            // A field that scoring does not read can still be one that cannot be written, such as
-            // NM:i:x: an input error naming the read, not a failure to write the output (#137).
-            let encode_err = |e: io::Error| bad(&e);
-            // BAM keeps a CIGAR of more than 65,535 operations in a CG tag. Written as read, such
-            // a record got the writer's CG tag besides the one in its data: two CG tags.
-            let long_cigar = record.cigar().len() > usize::from(u16::MAX);
-            let tagged = args.tag
-                && !long_cigar
-                && writer
-                    .encode_tagged(&header, record, tag, args.tag_name, score.pmds)
-                    .map_err(encode_err)?;
-            if tagged {
-                // Encoded as read with the tag appended.
-            } else if args.tag || long_cigar {
-                let mut buf =
-                    RecordBuf::try_from_alignment_record(&header, record).map_err(encode_err)?;
-                if long_cigar {
-                    buf.data_mut().remove(&Tag::new(b'C', b'G'));
-                }
-                if args.tag {
-                    let value = match args.tag_name {
-                        TagName::Pm => Value::Float(score.pmds as f32),
-                        TagName::Ds => Value::String(pmdtools_ds_text(score.pmds).into()),
-                    };
-                    buf.data_mut().insert(tag, value);
-                }
-                writer.encode(&header, &buf).map_err(encode_err)?;
-            } else {
-                writer.encode(&header, record).map_err(encode_err)?;
-            }
-            writer.write_encoded().map_err(&write_err)?;
-            Ok(Some(true))
-        },
+        |records| writer.write_encoded(records).map_err(&write_err),
     )?;
     writer.finish().map_err(&write_err)?;
     drop(writer);
@@ -2248,19 +2347,27 @@ fn output_format(
     })
 }
 
+/// Append a record to `out` as SAM or BAM. An error is the record's, told apart from an output that
+/// cannot be written (#137); `out` can then hold part of the record.
+fn encode<R: noodles::sam::alignment::Record>(
+    format: noodles_util::alignment::io::Format,
+    out: &mut Encoder,
+    header: &noodles::sam::Header,
+    record: &R,
+) -> io::Result<()> {
+    use noodles::sam::alignment::io::Write as _;
+    use noodles_util::alignment::io::Format;
+    match format {
+        Format::Bam => out.write_alignment_record(header, record),
+        _ => noodles::sam::io::Writer::new(out.get_mut()).write_alignment_record(header, record),
+    }
+}
+
 /// Alignment output. BAM goes through pmdshodh's BGZF writer, whose bytes do not depend on the
-/// number of threads. Each record is encoded into a buffer of its own (the second writer) before
-/// it is written, so a record that cannot be encoded is told apart from an output that cannot be
-/// written (#137).
+/// number of threads. Records come encoded (`encode`).
 enum OutWriter {
-    Sam(
-        noodles::sam::io::Writer<BufWriter<Box<dyn Write + Send>>>,
-        noodles::sam::io::Writer<Vec<u8>>,
-    ),
-    Bam(
-        noodles::bam::io::Writer<pmdshodh::bgzf::Writer<Box<dyn Write + Send>>>,
-        noodles::bam::io::Writer<Vec<u8>>,
-    ),
+    Sam(noodles::sam::io::Writer<BufWriter<Box<dyn Write + Send>>>),
+    Bam(noodles::bam::io::Writer<pmdshodh::bgzf::Writer<Box<dyn Write + Send>>>),
 }
 
 impl OutWriter {
@@ -2271,73 +2378,33 @@ impl OutWriter {
     ) -> Self {
         use noodles_util::alignment::io::Format;
         match format {
-            Format::Bam => OutWriter::Bam(
-                noodles::bam::io::Writer::from(pmdshodh::bgzf::Writer::new(sink, threads > 1)),
-                noodles::bam::io::Writer::from(Vec::new()),
-            ),
-            _ => OutWriter::Sam(
-                noodles::sam::io::Writer::new(BufWriter::new(sink)),
-                noodles::sam::io::Writer::new(Vec::new()),
-            ),
+            Format::Bam => OutWriter::Bam(noodles::bam::io::Writer::from(
+                pmdshodh::bgzf::Writer::new(sink, threads > 1),
+            )),
+            _ => OutWriter::Sam(noodles::sam::io::Writer::new(BufWriter::new(sink))),
         }
     }
 
     fn write_header(&mut self, header: &noodles::sam::Header) -> io::Result<()> {
         match self {
-            OutWriter::Sam(w, _) => w.write_header(header),
-            OutWriter::Bam(w, _) => w.write_header(header),
+            OutWriter::Sam(w) => w.write_header(header),
+            OutWriter::Bam(w) => w.write_header(header),
         }
     }
 
-    /// Encode a record for `write_encoded`. An error is the record's: nothing is written.
-    fn encode<R: noodles::sam::alignment::Record>(
-        &mut self,
-        header: &noodles::sam::Header,
-        record: &R,
-    ) -> io::Result<()> {
-        use noodles::sam::alignment::io::Write as _;
+    fn write_encoded(&mut self, records: &[u8]) -> io::Result<()> {
         match self {
-            OutWriter::Sam(_, e) => {
-                e.get_mut().clear();
-                e.write_alignment_record(header, record)
-            }
-            OutWriter::Bam(_, e) => {
-                e.get_mut().clear();
-                e.write_alignment_record(header, record)
-            }
-        }
-    }
-
-    /// Encode a BAM record with the score tag appended (see `encode_tagged`). False, with nothing
-    /// encoded, for SAM output or when `encode_tagged` leaves the record to a `RecordBuf`.
-    fn encode_tagged(
-        &mut self,
-        header: &noodles::sam::Header,
-        record: &AlignmentRecord,
-        tag: noodles::sam::alignment::record::data::field::Tag,
-        tag_name: TagName,
-        pmds: f64,
-    ) -> io::Result<bool> {
-        match self {
-            OutWriter::Sam(..) => Ok(false),
-            OutWriter::Bam(_, e) => encode_tagged(e, header, record, tag, tag_name, pmds),
-        }
-    }
-
-    /// Write the record last encoded.
-    fn write_encoded(&mut self) -> io::Result<()> {
-        match self {
-            OutWriter::Sam(w, e) => w.get_mut().write_all(e.get_ref()),
-            OutWriter::Bam(w, e) => w.get_mut().write_all(e.get_ref()),
+            OutWriter::Sam(w) => w.get_mut().write_all(records),
+            OutWriter::Bam(w) => w.get_mut().write_all(records),
         }
     }
 
     fn finish(&mut self) -> io::Result<()> {
         match self {
             // Dropping the writer would flush what is left and discard any error (#154).
-            OutWriter::Sam(w, _) => w.get_mut().flush(),
+            OutWriter::Sam(w) => w.get_mut().flush(),
             // Writes the BGZF end-of-file block and waits for the compression workers.
-            OutWriter::Bam(w, _) => w.get_mut().finish(),
+            OutWriter::Bam(w) => w.get_mut().finish(),
         }
     }
 }
