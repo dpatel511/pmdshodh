@@ -6,18 +6,19 @@
 //! cache on nearly every read once the reference is larger than the cache, and each miss reads a
 //! whole block (#139).
 //!
-//! CRAM decoding is the exception: noodles needs each reference sequence whole, so
-//! [`Reference::cram_batch`] loads whole sequences and clears them as the input moves on.
+//! CRAM decoding is the exception: the header's `M5` checksums, and noodles for slices with several
+//! reference sequences, need each sequence whole, so [`Reference::cram_batch`] loads whole
+//! sequences and clears them as the input moves on.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use noodles::core::Region;
 use noodles::fasta;
+use noodles::fasta::repository::Sequence;
 
 /// Bases per cached block.
 const BLOCK: usize = 1 << 12;
@@ -28,7 +29,7 @@ pub struct Reference {
     reader: fasta::io::IndexedReader<fasta::io::BufReader<File>>,
     /// Sequence name and length, in index order.
     sequences: Vec<(String, usize)>,
-    /// Sequence index by name, shared with the CRAM loaders (#118).
+    /// Sequence index by name, shared with the CRAM loader (#118).
     ids: Arc<Ids>,
     /// Slot of each cached block, by (sequence index, block number).
     blocks: HashMap<(usize, usize), usize>,
@@ -46,19 +47,65 @@ pub struct Reference {
 const CRAM_CACHED_BASES: usize = 1 << 28;
 
 struct CramCache {
+    sequences: Arc<WholeSequences>,
+    /// `sequences`, as noodles takes it.
     repository: fasta::Repository,
-    /// Bases loaded since the cache was last cleared.
-    loaded: Arc<AtomicUsize>,
     last: Option<usize>,
-    /// Loads sequences for [`Reference::cram_batch`] outside the repository's lock.
-    loader: Loader,
-    /// A sequence loaded by `loader`, handed to the repository by [`UppercaseAdapter`].
-    staged: Staged,
-    /// Header IDs of the sequences in the repository.
-    cached: HashSet<usize>,
 }
 
-type Staged = Arc<Mutex<Option<(Vec<u8>, Vec<u8>)>>>;
+/// The whole sequences loaded for CRAM decoding, by name. noodles' repository does not cache (it
+/// did before noodles-fasta 0.71), and asks for a sequence once per slice or more often.
+struct WholeSequences {
+    cached: RwLock<Cached>,
+    /// Held while a sequence is read, so that threads missing the same one load it once. The
+    /// cache is not locked meanwhile, and threads that need only cached sequences keep going.
+    loader: Mutex<Loader>,
+}
+
+#[derive(Default)]
+struct Cached {
+    by_name: HashMap<Vec<u8>, Sequence>,
+    /// Bases in `by_name`.
+    bases: usize,
+}
+
+impl WholeSequences {
+    fn get(&self, name: &[u8]) -> Option<Sequence> {
+        self.cached.read().unwrap().by_name.get(name).cloned()
+    }
+
+    /// The named sequence, from the cache or else read by `load`, and whether it was read.
+    fn get_or_load(
+        &self,
+        name: &[u8],
+        load: impl FnOnce(&mut Loader) -> io::Result<Vec<u8>>,
+    ) -> io::Result<(Sequence, bool)> {
+        if let Some(sequence) = self.get(name) {
+            return Ok((sequence, false));
+        }
+        let mut loader = self.loader.lock().unwrap();
+        // Another thread may have loaded it while this one waited.
+        if let Some(sequence) = self.get(name) {
+            return Ok((sequence, false));
+        }
+        let sequence = Sequence::from(load(&mut loader)?);
+        let mut cached = self.cached.write().unwrap();
+        cached.bases += sequence.len();
+        cached.by_name.insert(name.to_vec(), sequence.clone());
+        Ok((sequence, true))
+    }
+}
+
+/// The repository's adapter. [`Reference::cram_batch`] loads most sequences beforehand; the rest
+/// (of containers with several reference sequences) are loaded, and checked, when first asked for.
+struct Adapter(Arc<WholeSequences>);
+
+impl fasta::repository::Adapter for Adapter {
+    fn get(&self, name: &[u8]) -> io::Result<Option<Sequence>> {
+        let (sequence, _) = self.0.get_or_load(name, |loader| loader.load(name))?;
+        Ok(Some(sequence))
+    }
+}
 
 /// A cached block. `used` is set on each use and cleared as the eviction hand passes: a block is
 /// evicted when the hand finds it unused since its last pass (the clock algorithm, an
@@ -79,8 +126,7 @@ struct Loader {
     /// The header's `M5` checksums (lowercase hex) by sequence name. noodles checks a slice
     /// against its reference only when the slice has one reference sequence; multi-reference
     /// slices carry no checksum, so each whole sequence is checked here when it is loaded.
-    /// Both loaders share one map: it has an entry per `@SQ` line (#113).
-    md5: Arc<Md5s>,
+    md5: Md5s,
     /// Index positions by sequence name, so a sequence is looked up rather than found by scanning
     /// the index (#118).
     ids: Arc<Ids>,
@@ -103,7 +149,7 @@ fn md5s(header: &noodles::sam::Header) -> Md5s {
 }
 
 impl Loader {
-    fn open(path: &Path, md5: Arc<Md5s>, ids: Arc<Ids>) -> io::Result<Self> {
+    fn open(path: &Path, md5: Md5s, ids: Arc<Ids>) -> io::Result<Self> {
         use std::io::Read;
         let mut plain = File::open(path)?;
         let mut magic = [0u8; 2];
@@ -171,34 +217,6 @@ fn check_md5(name: &[u8], bases: &[u8], expected: &str) -> io::Result<()> {
 
 /// The result of an `M5` check, which may run on the thread pool.
 pub type Md5Check = std::sync::mpsc::Receiver<io::Result<()>>;
-
-/// The repository's adapter. noodles holds the repository's write lock while the adapter runs,
-/// which stops every decoding thread, so [`Reference::cram_batch`] loads sequences beforehand and
-/// stages them here; the adapter loads only what was not staged (containers with several
-/// reference sequences).
-struct UppercaseAdapter {
-    loader: Loader,
-    staged: Staged,
-    loaded: Arc<AtomicUsize>,
-}
-
-impl fasta::repository::Adapter for UppercaseAdapter {
-    fn get(&mut self, name: &[u8]) -> Option<io::Result<fasta::Record>> {
-        let staged = self
-            .staged
-            .lock()
-            .unwrap()
-            .take_if(|(n, _)| n.as_slice() == name);
-        let bases = match staged {
-            Some((_, bases)) => Ok(bases),
-            None => self.loader.load(name),
-        };
-        Some(bases.map(|bases| {
-            self.loaded.fetch_add(bases.len(), Ordering::Relaxed);
-            fasta::Record::new(fasta::record::Definition::new(name, None), bases.into())
-        }))
-    }
-}
 
 /// Read `len` bases of a sequence from 0-based `start`, at the byte offsets its index gives, with
 /// case kept. Every line break must be where the index puts it, and a sequence's first base must
@@ -319,30 +337,22 @@ impl Reference {
     /// Prepare for decoding CRAM from this FASTA (opened again from `path`). Sequences are
     /// checked against the `M5` checksums in the CRAM's `header` as they are loaded.
     pub fn enable_cram(&mut self, path: &Path, header: &noodles::sam::Header) -> io::Result<()> {
-        let loaded = Arc::new(AtomicUsize::new(0));
-        let staged: Staged = Arc::default();
-        let md5 = Arc::new(md5s(header));
-        let adapter = UppercaseAdapter {
-            loader: Loader::open(path, Arc::clone(&md5), Arc::clone(&self.ids))?,
-            staged: Arc::clone(&staged),
-            loaded: Arc::clone(&loaded),
-        };
+        let sequences = Arc::new(WholeSequences {
+            cached: RwLock::default(),
+            loader: Mutex::new(Loader::open(path, md5s(header), Arc::clone(&self.ids))?),
+        });
         self.cram = Some(CramCache {
-            repository: fasta::Repository::new(adapter),
-            loaded,
+            repository: fasta::Repository::new(Adapter(Arc::clone(&sequences))),
+            sequences,
             last: None,
-            loader: Loader::open(path, md5, Arc::clone(&self.ids))?,
-            staged,
-            cached: HashSet::new(),
         });
         Ok(())
     }
 
     /// The sequence repository for decoding a batch of CRAM containers whose single reference
     /// sequences are `ids` (in input order; containers with none or several are left out), with
-    /// those sequences loaded. Loading here, before the containers are decoded in parallel, loads
-    /// each sequence once (noodles' repository would load it once per thread that misses it), and
-    /// outside the repository's lock, so threads decoding earlier batches keep going.
+    /// those sequences loaded. Loading here, before the containers are decoded in parallel, keeps
+    /// the threads that decode them from all waiting for the same sequence.
     ///
     /// When the batch moves to another reference sequence, the cache is cleared once it holds more
     /// than `CRAM_CACHED_BASES`; sorted input then loads each sequence about once (the one the
@@ -369,20 +379,16 @@ impl Reference {
         // for many small contigs, or unmapped reads) also clears it: those sequences are loaded
         // while decoding, so otherwise the cache would grow to the whole reference.
         if (ids.is_empty() || ids.iter().any(|&id| c.last != Some(id)))
-            && c.loaded.load(Ordering::Relaxed) > CRAM_CACHED_BASES
+            && c.sequences.cached.read().unwrap().bases > CRAM_CACHED_BASES
         {
-            c.repository.clear();
-            c.cached.clear();
-            c.loaded.store(0, Ordering::Relaxed);
+            *c.sequences.cached.write().unwrap() = Cached::default();
         }
         if let Some(&last) = ids.last() {
             c.last = Some(last);
         }
         let mut checks = Vec::new();
         for (i, &id) in ids.iter().enumerate() {
-            if c.cached.contains(&id) {
-                continue;
-            }
+            let mut expected = None;
             let mut load = || {
                 let (name, _) = header.reference_sequences().get_index(id).ok_or_else(|| {
                     io::Error::new(
@@ -390,12 +396,13 @@ impl Reference {
                         "container reference sequence ID is not in the header",
                     )
                 })?;
-                let bases = c.loader.read(name)?;
-                *c.staged.lock().unwrap() = Some((name.to_vec(), bases));
-                let sequence = c.repository.get(name).transpose()?;
-                Ok::<_, io::Error>((name, sequence))
+                let (sequence, read) = c.sequences.get_or_load(name, |loader| {
+                    expected = loader.md5.get(AsRef::<[u8]>::as_ref(name)).cloned();
+                    loader.read(name)
+                })?;
+                Ok::<_, io::Error>((name, sequence, read))
             };
-            let (name, sequence) = match load() {
+            let (name, sequence, read) = match load() {
                 Ok(loaded) => loaded,
                 Err(e) => {
                     return CramBatchReference {
@@ -405,15 +412,11 @@ impl Reference {
                     };
                 }
             };
-            c.cached.insert(id);
-            if let (Some(sequence), Some(expected)) = (
-                sequence,
-                c.loader.md5.get(AsRef::<[u8]>::as_ref(name)).cloned(),
-            ) {
+            if let (true, Some(expected)) = (read, expected) {
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
                 let name = name.to_vec();
                 let check = move || {
-                    let _ = tx.send(check_md5(&name, sequence.as_ref().as_ref(), &expected));
+                    let _ = tx.send(check_md5(&name, sequence.as_ref(), &expected));
                 };
                 if rayon::current_num_threads() > 1 {
                     rayon::spawn(check);
@@ -653,10 +656,8 @@ mod tests {
             r.enable_cram(path, &Default::default()).unwrap();
             let c = r.cram.as_ref().unwrap();
             let s = c.repository.get(name).unwrap().unwrap();
-            (
-                s.as_ref().as_ref().to_vec(),
-                c.loaded.load(Ordering::Relaxed),
-            )
+            let bases = c.sequences.cached.read().unwrap().bases;
+            (s.as_ref().to_vec(), bases)
         };
         let (c1, loaded) = load(&path, b"c1");
         assert_eq!(c1, seq.to_ascii_uppercase());
@@ -667,7 +668,7 @@ mod tests {
         let mut r = Reference::open(&path).unwrap();
         r.enable_cram(&path, &Default::default()).unwrap();
         let c = r.cram.as_ref().unwrap();
-        let e = c.repository.get(b"c3").unwrap().unwrap_err();
+        let e = c.repository.get(b"c3").unwrap_err();
         assert_eq!(e.to_string(), "invalid reference sequence name: c3");
 
         // No final newline.
@@ -709,11 +710,13 @@ AC
         r.enable_cram(&path, &header).unwrap();
         let c = r.cram.as_ref().unwrap();
         c.repository.get(b"c2").unwrap().unwrap();
-        c.loaded.store(CRAM_CACHED_BASES + 1, Ordering::Relaxed);
+        assert_eq!(c.sequences.cached.read().unwrap().by_name.len(), 1);
+        c.sequences.cached.write().unwrap().bases = CRAM_CACHED_BASES + 1;
         assert!(r.cram_batch(&header, &[]).failed.is_none());
         let c = r.cram.as_ref().unwrap();
-        assert_eq!(c.loaded.load(Ordering::Relaxed), 0);
-        assert!(c.repository.is_empty());
+        let cached = c.sequences.cached.read().unwrap();
+        assert_eq!(cached.bases, 0);
+        assert!(cached.by_name.is_empty());
     }
 
     #[test]

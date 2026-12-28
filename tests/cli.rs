@@ -2357,7 +2357,10 @@ fn multi_container_cram(fa: &Path, groups: &[&[(&str, &str, usize)]], empty: boo
         noodles::fasta::Record::new(definition, seq.as_bytes().to_vec().into())
     };
     let repository =
-        noodles::fasta::Repository::new(vec![record("c1", &seqs[0]), record("c2", &seqs[1])]);
+        noodles::fasta::Repository::new(noodles::fasta::repository::adapters::Records::from(vec![
+            record("c1", &seqs[0]),
+            record("c2", &seqs[1]),
+        ]));
     let head = format!(
         "@HD\tVN:1.6\n@SQ\tSN:c1\tLN:{}\n@SQ\tSN:c2\tLN:{}\n",
         seqs[0].len(),

@@ -6,10 +6,12 @@
 
 use std::io::{self, Read};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use noodles::core::region::Interval;
 use noodles::cram;
 use noodles::fasta;
+use noodles::fasta::repository::Sequence;
 use noodles::sam;
 use noodles::sam::alignment::RecordBuf;
 use noodles::sam::alignment::record::cigar::{Op, op::Kind};
@@ -245,6 +247,25 @@ pub fn decode<S: Send>(
     states.into_iter().collect()
 }
 
+/// Passes a slice's lookups on, and keeps the part of a reference sequence it asks for: from the
+/// start to the end its header claims (nothing for a slice with several reference sequences, or
+/// with its reference embedded). noodles panics rebuilding the bases of a read outside that part.
+struct SliceReference {
+    repository: fasta::Repository,
+    part: Arc<OnceLock<Interval>>,
+}
+
+impl fasta::repository::Adapter for SliceReference {
+    fn get(&self, name: &[u8]) -> io::Result<Option<Sequence>> {
+        self.repository.get(name)
+    }
+
+    fn get_interval(&self, name: &[u8], interval: Interval) -> io::Result<Option<Sequence>> {
+        let _ = self.part.set(interval);
+        self.repository.get_interval(name, interval)
+    }
+}
+
 /// As noodles' `cram::io::BufReader` decodes a container, passing the first `passed` records on
 /// and decoding no further. `first` counts the records before the container.
 fn decode_container<S>(
@@ -271,14 +292,19 @@ fn decode_container<S>(
         )
     };
     let compression_header = container.compression_header().map_err(in_container)?;
-    let mut sequence: Option<(usize, Arc<fasta::record::Sequence>)> = None;
+    let mut sequence: Option<(usize, Sequence)> = None;
     let mut n = 0;
     for slice in container.slices() {
         let slice = slice.map_err(in_container)?;
         let (core, external) = slice.decode_blocks().map_err(in_container)?;
+        let part = Arc::new(OnceLock::new());
+        let slice_reference = fasta::Repository::new(SliceReference {
+            repository: repository.clone(),
+            part: Arc::clone(&part),
+        });
         let records = slice
             .records(
-                repository.clone(),
+                &slice_reference,
                 header,
                 &compression_header,
                 &core,
@@ -298,16 +324,31 @@ fn decode_container<S>(
                     format!("record {} (read {name}): {e}", first + n as u64),
                 )
             };
-            // The window comes first: it checks that a mapped read ends within its reference
-            // sequence, and converting one that does not panics in noodles (audit finding B9).
-            // `each` gets its error, and decides whether the read is at fault (#165).
-            let window = window(&record, header, repository, &mut sequence);
-            let bases =
-                window.map(|w| w.map(|w| &sequence.as_ref().unwrap().1.as_ref().as_ref()[w]));
+            // The window comes first: it checks that a mapped read lies within its reference
+            // sequence and its slice's part of it, and converting one that does not panics in
+            // noodles (audit finding B9). `each` gets its error, and decides whether the read is
+            // at fault (#165).
+            let window = window(&record, header, repository, &mut sequence).and_then(|w| {
+                match (&w, part.get()) {
+                    (Some(w), Some(part)) if !contains(part, w) => Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "alignment is outside its CRAM slice",
+                    )),
+                    _ => Ok(w),
+                }
+            });
+            let bases = window.map(|w| w.map(|w| &sequence.as_ref().unwrap().1.as_ref()[w]));
             each(state, &record, bases).map_err(in_record)?;
         }
     }
     Ok(())
+}
+
+/// Whether 1-based `part` contains 0-based `range`.
+fn contains(part: &Interval, range: &Range<usize>) -> bool {
+    part.start()
+        .is_none_or(|start| usize::from(start) <= range.start + 1)
+        && part.end().is_none_or(|end| range.end <= usize::from(end))
 }
 
 /// Add the MD and NM tags that the CRAM does not store, as samtools does when it decodes (#146).
@@ -389,7 +430,7 @@ fn window(
     record: &impl sam::alignment::Record,
     header: &sam::Header,
     repository: &fasta::Repository,
-    sequence: &mut Option<(usize, Arc<fasta::record::Sequence>)>,
+    sequence: &mut Option<(usize, Sequence)>,
 ) -> io::Result<Option<Range<usize>>> {
     use sam::alignment::Record;
     if Record::flags(record)?.is_unmapped() {
@@ -409,12 +450,11 @@ fn window(
         .ok_or_else(|| invalid("reference sequence ID is not in the header".into()))?;
     if sequence.as_ref().is_none_or(|(i, _)| *i != id) {
         let s = repository
-            .get(name)
-            .transpose()?
+            .get(name)?
             .ok_or_else(|| invalid(format!("reference has no sequence named {name}")))?;
         *sequence = Some((id, s));
     }
-    let bases_of = sequence.as_ref().unwrap().1.as_ref().as_ref();
+    let bases_of = sequence.as_ref().unwrap().1.as_ref();
     let (from, to) = (usize::from(start) - 1, usize::from(start) - 1 + span);
     if to > bases_of.len() {
         return Err(invalid(format!(
@@ -435,10 +475,10 @@ mod tests {
         let c1 = b"ACGTACGTACGTACGTACGT".to_vec();
         let c2 = b"TTGCAACGTTGCAACGTTGCAACGT".to_vec();
         let def = |n: &str| fasta::record::Definition::new(n, None);
-        let repository = fasta::Repository::new(vec![
+        let repository = fasta::Repository::new(fasta::repository::adapters::Records::from(vec![
             fasta::Record::new(def("c1"), c1.into()),
             fasta::Record::new(def("c2"), c2.into()),
-        ]);
+        ]));
         let text = "@SQ\tSN:c1\tLN:20\n@SQ\tSN:c2\tLN:25\n\
                     r1\t0\tc2\t2\t60\t10M\t*\t0\t0\tTGCAACGTTG\tIIIIIIIIII\n\
                     r2\t16\tc2\t5\t60\t4M1D6M\t*\t0\t0\tAACGTGCAAC\tIIIIIIIIII\n";
@@ -563,6 +603,54 @@ mod tests {
         // After the end-of-file container, nothing more is read (a second read would fail).
         assert!(reader.read_containers(4).unwrap().is_empty());
         assert!(reader.read_containers(4).unwrap().is_empty());
+    }
+
+    /// A slice whose header claims a shorter span than its reads have, with correct checksums: reads outside it are errors. noodles takes only the slice's part of the
+    /// reference, and panics rebuilding the bases of a read outside it.
+    #[test]
+    fn read_outside_its_slice_is_an_error() {
+        let (bytes, _, _, repository) = cram();
+        // The slice header's block: raw, type 2, content ID 0, its two sizes, then the slice's
+        // reference sequence 1, start 2, span 14 (r1 is at 2-11, r2 at 5-15) and 2 records.
+        let at = (0..bytes.len())
+            .find(|&i| {
+                bytes[i..].starts_with(&[0, 2, 0]) && bytes[i + 5..].starts_with(&[1, 2, 14, 2])
+            })
+            .unwrap();
+        let end = at + 5 + usize::from(bytes[at + 3]);
+        let first_error = |span: u8| {
+            let mut bytes = bytes.clone();
+            bytes[at + 7] = span;
+            // The MD5 of the slice's reference bases ends the header; all zeros means unknown.
+            bytes[end - 16..end].fill(0);
+            let crc = crc32(&bytes[at..end]);
+            bytes[end..end + 4].copy_from_slice(&crc.to_le_bytes());
+            let mut reader = Reader::new(Box::new(io::Cursor::new(bytes)));
+            let header = reader.read_header().unwrap();
+            let containers = reader.read_containers(4).unwrap();
+            let each = |_: &mut (),
+                        record: &dyn sam::alignment::Record,
+                        window: io::Result<Option<&[u8]>>| {
+                window?;
+                RecordBuf::try_from_alignment_record(&header, record).map(|_| ())
+            };
+            decode(
+                &containers,
+                usize::MAX,
+                0,
+                &repository,
+                &header,
+                || (),
+                each,
+            )
+            .err()
+            .map(|e| e.to_string())
+        };
+        assert_eq!(first_error(14), None);
+        for (span, read) in [(9, "record 1 (read r1)"), (13, "record 2 (read r2)")] {
+            let e = first_error(span).unwrap();
+            assert_eq!(e, format!("{read}: alignment is outside its CRAM slice"));
+        }
     }
 
     /// CRC-32 (IEEE), as CRAM 3 container headers carry.
