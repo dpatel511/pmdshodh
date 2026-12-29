@@ -386,6 +386,20 @@ struct Checked {
     qual: Vec<u8>,
 }
 
+/// The longest CIGAR operation BAM can store: its lengths have 28 bits.
+const MAX_CIGAR_LENGTH: usize = (1 << 28) - 1;
+
+/// SAM text can hold any CIGAR length. One too long for BAM is invalid, as in samtools; adding such
+/// lengths up could wrap round to a short alignment (#194).
+pub fn check_cigar_length(n: usize) -> Result<(), String> {
+    if n > MAX_CIGAR_LENGTH {
+        return Err(format!(
+            "CIGAR length {n} is above {MAX_CIGAR_LENGTH}, the longest BAM can store"
+        ));
+    }
+    Ok(())
+}
+
 /// The checks before scoring, which need neither the reference nor the SEQ bases: the read's
 /// CIGAR and QUAL to score it with, or why it is skipped. `Err` means invalid input.
 fn checks(
@@ -405,6 +419,7 @@ fn checks(
     let mut cigar = Vec::new();
     for op in (record.cigar)().map_err(|e| format!("invalid CIGAR: {e}"))? {
         let n = op.len();
+        check_cigar_length(n)?;
         cigar.push(match op.kind() {
             Kind::Match => CigarOp::Match(n),
             Kind::SequenceMatch => CigarOp::SequenceMatch(n),

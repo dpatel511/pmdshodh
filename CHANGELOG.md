@@ -6,6 +6,9 @@ Changes to the JSON run summary are listed with its `format_version`.
 
 ## [Unreleased]
 
+### Fixed
+- A CIGAR length above 268,435,455 (2^28 − 1) in SAM input is now an input error (exit 2), as in samtools ([#194](https://github.com/dpatel511/pmdshodh/issues/194)). BAM cannot store such a length, and no aligner writes one. With `-r`, lengths that add up to 2^64 or more wrapped round to a short alignment: the read got a meaningless score, or `--pmdtools-compat` crashed (exit 101). A read that is skipped before its CIGAR is used, such as one below `-m`, is still skipped. Output for other input is unchanged.
+
 ## [0.5.0] - 2026-12-29
 
 First beta release (GitHub milestone 0.5.0). `score`, `filter` and `damage` are much faster with many threads: on a server, `score -@16` on 14 M reads takes 3.4 s instead of 17.2 s. `filter` on CRAM input now writes the MD and NM tags that the CRAM leaves out. pmdshodh builds with Rust 1.91 again. Scores are unchanged from 0.4.3, and the JSON summary keeps `format_version` 5. Some inputs that stopped a run are now accepted, and some corrupt ones that crashed it are now input errors (see Changed and Fixed).

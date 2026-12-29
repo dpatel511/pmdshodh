@@ -71,14 +71,13 @@ fuzz_target!(|data: &[u8]| {
         let Ok(ops) = record.cigar().iter().collect::<Result<Vec<_>, _>>() else {
             continue;
         };
-        let span: usize = ops
+        let span = ops
             .iter()
             .filter(|op| op.kind().consumes_reference())
-            .map(|op| op.len())
-            .sum();
-        if span > 1 << 20 {
+            .try_fold(0usize, |span, op| span.checked_add(op.len()));
+        let Some(span) = span.filter(|&span| span <= 1 << 20) else {
             continue;
-        }
+        };
         let window: Vec<u8> = REFERENCE.iter().copied().cycle().take(span).collect();
         check(process(
             &record,

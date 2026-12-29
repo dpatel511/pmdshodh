@@ -12,8 +12,8 @@ use noodles::sam::header::record::value::{Map, map};
 use pmdshodh::mode_check::ModeCheck;
 use pmdshodh::model::Params;
 use pmdshodh::reads::{
-    Outcome, ReadFilters, SkipReason, process, process_bam, skipped_before_scoring,
-    skipped_before_scoring_bam,
+    Outcome, ReadFilters, SkipReason, check_cigar_length, process, process_bam,
+    skipped_before_scoring, skipped_before_scoring_bam,
 };
 use pmdshodh::reference::Reference;
 use pmdshodh::sites::ReadScore;
@@ -1271,15 +1271,17 @@ fn fetch_window(
     if record.flags()?.is_unmapped() {
         return Ok(None);
     }
-    // Scoring skips these reads (unsupported_cigar) without their reference bases, and the span
-    // of an `N` can be a whole intron: 500 reads of 5M1000000N5M took 495 MB (#140).
-    let unsupported = |op: io::Result<noodles::sam::alignment::record::cigar::Op>| {
-        op.is_ok_and(|op| matches!(op.kind(), Kind::Skip | Kind::Pad))
-    };
-    if record.cigar().iter().any(unsupported) {
-        return Ok(None);
-    }
     let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, msg.to_string());
+    for op in record.cigar().iter() {
+        let op = op?;
+        // Scoring skips these reads (unsupported_cigar) without their reference bases, and the
+        // span of an `N` can be a whole intron: 500 reads of 5M1000000N5M took 495 MB (#140).
+        if matches!(op.kind(), Kind::Skip | Kind::Pad) {
+            return Ok(None);
+        }
+        // Before `alignment_span` adds the lengths up unchecked.
+        check_cigar_length(op.len()).map_err(|e| invalid(&e))?;
+    }
     let id = record
         .reference_sequence_id(header)
         .transpose()?
