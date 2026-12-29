@@ -7,7 +7,7 @@ Changes to the JSON run summary are listed with its `format_version`.
 ## [Unreleased]
 
 ### Fixed
-- A CIGAR length above 268,435,455 (2^28 − 1) in SAM input is now an input error (exit 2), as in samtools ([#194](https://github.com/dpatel511/pmdshodh/issues/194)). BAM cannot store such a length, and no aligner writes one. With `-r`, lengths that add up to 2^64 or more wrapped round to a short alignment: the read got a meaningless score, or `--pmdtools-compat` crashed (exit 101). A read that is skipped before its CIGAR is used, such as one below `-m`, is still skipped. Output for other input is unchanged.
+- A CIGAR length above 268,435,455 (2^28 − 1) in SAM or CRAM input is now an input error (exit 2), as in samtools ([#194](https://github.com/dpatel511/pmdshodh/issues/194)). BAM cannot store such a length, and no aligner writes one. With SAM input and `-r`, lengths that add up to 2^64 or more wrapped round to a short alignment: the read got a meaningless score, or `--pmdtools-compat` crashed (exit 101). A read that is skipped before its CIGAR is used, such as one below `-m`, is still skipped. Output for other input is unchanged.
 
 ## [0.5.0] - 2026-12-29
 
