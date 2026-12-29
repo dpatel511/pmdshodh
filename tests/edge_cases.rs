@@ -499,7 +499,11 @@ fn absurd_cigar_lengths_with_reference_are_input_errors() {
     let fasta = dir.join("c.fa");
     fs::write(&fasta, format!(">c\n{}\n", "ACGT".repeat(250))).unwrap();
     fs::write(dir.join("c.fa.fai"), "c\t1000\t3\t1000\t1001\n").unwrap();
-    for cigar in ["1M20000000000000000I", "1M4000000000I"] {
+    for (cigar, says) in [
+        ("1M20000000000000000I", "CIGAR length 20000000000000000 is"),
+        ("1M4000000000I", "CIGAR length 4000000000 is"),
+        ("1M268435455I", "but SEQ has 2"),
+    ] {
         let input = sam(
             &dir,
             "absurd.sam",
@@ -513,12 +517,72 @@ fn absurd_cigar_lengths_with_reference_are_input_errors() {
             ]
             .concat();
             let start = std::time::Instant::now();
-            input_error(&args, "but SEQ has 2");
+            input_error(&args, says);
             assert!(
                 start.elapsed().as_secs() < 5,
                 "{cigar}: took {:?}",
                 start.elapsed()
             );
+        }
+    }
+}
+
+/// A CIGAR length above 2^28 - 1, which BAM cannot store and samtools refuses, is an input error
+/// (#194). With `-r`, lengths adding up to 2^64 or more wrapped round to a short reference span, so
+/// the read was scored against the wrong bases, or crashed `--pmdtools-compat`.
+#[test]
+fn cigar_lengths_above_the_bam_limit_are_input_errors() {
+    let dir = tmp_dir("cigar_limit");
+    let fasta = dir.join("c.fa");
+    fs::write(&fasta, format!(">c\n{}\n", "ACGT".repeat(250))).unwrap();
+    fs::write(dir.join("c.fa.fai"), "c\t1000\t3\t1000\t1001\n").unwrap();
+    let input = |cigar: &str, flag: u16| {
+        let (seq, qual) = ("ACGT".repeat(5), "I".repeat(20));
+        let record = format!("r\t{flag}\tc\t1\t30\t{cigar}\t*\t0\t0\t{seq}\t{qual}\tMD:Z:20");
+        sam(&dir, "in.sam", &[&record])
+    };
+    let out = dir.join("out.bam");
+    let commands = [
+        &["score", "--quiet"][..],
+        &["damage", "--quiet"],
+        &["filter", "--quiet", "-t", "-99", "-o", s(&out)],
+    ];
+    let modes = [
+        &[][..],
+        &["--pmdtools-compat"],
+        &["-r", s(&fasta)],
+        &["-r", s(&fasta), "--pmdtools-compat"],
+    ];
+    for (cigar, length) in [
+        ("10M18446744073709551615D10M", "18446744073709551615"),
+        (
+            "10M9223372036854775808D9223372036854775808D10M",
+            "9223372036854775808",
+        ),
+        ("10M268435456D10M", "268435456"),
+        ("10M268435456N10M", "268435456"),
+        ("268435456H20M", "268435456"),
+    ] {
+        let input = input(cigar, 0);
+        let says = format!("CIGAR length {length} is above 268435455, the longest BAM can store");
+        for command in commands {
+            for mode in modes {
+                input_error(&[command, mode, &[s(&input)]].concat(), &says);
+            }
+        }
+    }
+    // At the limit, and for a read skipped before its CIGAR is used, nothing changes.
+    for (cigar, flag, options) in [
+        ("268435455H20M", 0, &[][..]),
+        ("10M268435455N10M", 0, &[]),
+        ("268435456H20M", 0, &["-m", "31"]),
+        ("268435456H20M", 4, &[]),
+    ] {
+        let input = input(cigar, flag);
+        for mode in modes {
+            let args = [&["score", "--quiet"][..], options, mode, &[s(&input)]].concat();
+            let o = run(&args);
+            assert!(o.status.success(), "{args:?} {cigar}: {}", stderr(&o));
         }
     }
 }

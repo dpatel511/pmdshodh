@@ -2995,35 +2995,49 @@ fn symlink_output_replaces_its_target_and_keeps_the_link() {
     );
 }
 
+/// What a reader of the FIFO `fifo` gets from a run with `args` that writes to it.
+///
+/// On macOS under load, the reader has been left waiting after pmdshodh had exited, so with no
+/// writer left (#195). There the run is tried again, on a new FIFO that the old reader does not
+/// have open.
+#[cfg(unix)]
+fn read_through_fifo(fifo: &Path, args: &[&str]) -> Vec<u8> {
+    use std::os::unix::fs::FileTypeExt;
+    for _ in 0..3 {
+        let _ = fs::remove_file(fifo);
+        assert!(Command::new("mkfifo").arg(fifo).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.to_path_buf();
+        std::thread::spawn(move || tx.send(fs::read(path).unwrap()));
+        let o = run(args);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(
+            fs::metadata(fifo).unwrap().file_type().is_fifo(),
+            "FIFO kept"
+        );
+        if let Ok(got) = rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            return got;
+        }
+        if !cfg!(target_os = "macos") {
+            break;
+        }
+    }
+    panic!("the FIFO's reader still waits after pmdshodh has exited");
+}
+
 /// Renaming replaced FIFOs (its reader got nothing) and, as root, devices (/dev/full became a
 /// regular file). An existing non-regular output is now written in place.
 #[cfg(unix)]
 #[test]
 fn fifo_output_is_written_in_place() {
-    use std::os::unix::fs::FileTypeExt;
     let dir = tmp_dir("fifo_output");
     let input = data("reads_random.sam");
     // A FIFO without an extension: written in place, as BAM by default.
     let fifo = dir.join("pipe");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
+    let got = read_through_fifo(
+        &fifo,
+        &["filter", "--quiet", "-t", "3", s(&input), "-o", s(&fifo)],
     );
-    let reader = {
-        let fifo = fifo.clone();
-        std::thread::spawn(move || fs::read(fifo).unwrap())
-    };
-    let o = run(&["filter", "--quiet", "-t", "3", s(&input), "-o", s(&fifo)]);
-    assert!(o.status.success(), "{}", stderr(&o));
-    // Checked before joining: if the FIFO had been replaced, its reader would wait forever.
-    assert!(
-        fs::metadata(&fifo).unwrap().file_type().is_fifo(),
-        "FIFO kept"
-    );
-    let got = reader.join().unwrap();
     assert!(got.starts_with(&[0x1f, 0x8b]), "BAM through the FIFO");
     assert!(fs::read_dir(&dir).unwrap().all(|e| {
         !e.unwrap()
@@ -4326,27 +4340,22 @@ fn report_rejects_bad_summaries_with_status_2_and_writes_nothing() {
 #[test]
 fn report_fifo_output_and_signal_cleanup() {
     use std::io::Write;
-    use std::os::unix::fs::FileTypeExt;
     use std::os::unix::process::ExitStatusExt;
     let dir = tmp_dir("report_fifo");
     let good = damage_summaries(&dir, &[("run.json", &[])]).remove(0);
-    let mkfifo = |p: &Path| {
-        assert!(Command::new("mkfifo").arg(p).status().unwrap().success());
-    };
     // FIFO output is written in place.
     let fifo = dir.join("pipe");
-    mkfifo(&fifo);
-    let reader = {
-        let fifo = fifo.clone();
-        std::thread::spawn(move || fs::read(fifo).unwrap())
-    };
-    let o = run(&["report", "--quiet", s(&good), "-o", s(&fifo)]);
-    assert!(o.status.success(), "{}", stderr(&o));
-    assert!(fs::metadata(&fifo).unwrap().file_type().is_fifo());
-    assert!(reader.join().unwrap().starts_with(b"<!DOCTYPE html>"));
+    let html = read_through_fifo(&fifo, &["report", "--quiet", s(&good), "-o", s(&fifo)]);
+    assert!(html.starts_with(b"<!DOCTYPE html>"));
     // A signal while a summary is still being read removes the temporary output.
     let slow = dir.join("slow.json");
-    mkfifo(&slow);
+    assert!(
+        Command::new("mkfifo")
+            .arg(&slow)
+            .status()
+            .unwrap()
+            .success()
+    );
     let out = dir.join("report.html");
     let mut child = Command::new(BIN)
         .args(["report", s(&good), s(&slow), "-o", s(&out)])
